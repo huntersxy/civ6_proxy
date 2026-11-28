@@ -372,6 +372,7 @@ func (s *session) Connect(join bool, relayText, nameText, codeText, maxMembersTe
 		RelayHistory: stored.RelayHistory,
 		HostPCAP:     hostPCAP, HostP2P: hostP2P, HostLogSync: hostLogSync,
 		MaxMembers: maxMembers,
+		ThemeMode:  stored.ThemeMode,
 	}
 	go s.connectWorker(ctx, cancel, cfg, code)
 	s.notify()

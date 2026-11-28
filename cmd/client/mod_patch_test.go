@@ -12,8 +12,8 @@ import (
 
 func TestModPatchSpecsMetadata(t *testing.T) {
 	specs := modPatchSpecs()
-	if len(specs) != 3 {
-		t.Fatalf("expected 3 workshop mod patch specs, got %d", len(specs))
+	if len(specs) != 7 {
+		t.Fatalf("expected 7 workshop mod patch specs, got %d", len(specs))
 	}
 	seenIDs := make(map[string]bool)
 	for _, spec := range specs {
@@ -27,6 +27,14 @@ func TestModPatchSpecsMetadata(t *testing.T) {
 		for _, f := range spec.Files {
 			if len(f.ExpectedOrigMD5) != 32 {
 				t.Fatalf("%s/%s: invalid expected orig MD5 %q", spec.WorkshopID, f.RelPath, f.ExpectedOrigMD5)
+			}
+			for _, leg := range f.LegacyPatchedMD5s {
+				if len(leg) != 32 {
+					t.Fatalf("%s/%s: invalid legacy patched MD5 %q", spec.WorkshopID, f.RelPath, leg)
+				}
+				if strings.EqualFold(leg, md5Hex([]byte(f.PatchedContent))) {
+					t.Fatalf("%s/%s: legacy MD5 %q matches current patched MD5", spec.WorkshopID, f.RelPath, leg)
+				}
 			}
 			if strings.TrimSpace(f.PatchedContent) == "" {
 				t.Fatalf("%s/%s: empty patched content", spec.WorkshopID, f.RelPath)
@@ -436,6 +444,110 @@ func TestLaunchCiv6Button(t *testing.T) {
 	w.TestRender(nil)
 	if dups := w.TestDuplicateIDs(); len(dups) != 0 {
 		t.Fatalf("duplicate IDs with CivRunning=true: %v", dups)
+	}
+	if unconsumed := w.TestUnconsumedEvents(); len(unconsumed) != 0 {
+		t.Fatalf("unconsumed events: %v", unconsumed)
+	}
+}
+
+func TestModPatchLegacyUpgradeAndLobbyPreflight(t *testing.T) {
+	libRoot := filepath.Join(t.TempDir(), "SteamLibrary")
+	backupRoot := filepath.Join(t.TempDir(), "backups")
+	wsID := "999002"
+	modDir := filepath.Join(libRoot, "steamapps", "workshop", "content", civ6SteamAppID, wsID)
+	if err := os.MkdirAll(modDir, 0o755); err != nil {
+		t.Fatalf("mkdir modDir: %v", err)
+	}
+
+	origBytes := []byte("-- orig\r\n")
+	v1Bytes := []byte("-- v1 patched\r\n")
+	v2Text := "-- v2 patched\r\n"
+
+	spec := modPatchSpec{
+		WorkshopID:  wsID,
+		Name:        "Upgradeable Mod",
+		Description: "Supports v1 -> v2 safe upgrade",
+		Files: []modPatchFileSpec{
+			{
+				RelPath:           "mod.lua",
+				ExpectedOrigMD5:   md5Hex(origBytes),
+				LegacyPatchedMD5s: []string{md5Hex(v1Bytes)},
+				PatchedContent:    v2Text,
+			},
+		},
+	}
+
+	// Simulate user who already applied v1 patch cleanly (with original backup stored).
+	targetFile := filepath.Join(modDir, "mod.lua")
+	if err := os.WriteFile(targetFile, origBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v1Spec := spec
+	v1Spec.Files = []modPatchFileSpec{{
+		RelPath:         "mod.lua",
+		ExpectedOrigMD5: md5Hex(origBytes),
+		PatchedContent:  string(v1Bytes),
+	}}
+	if _, err := applyModPatch(v1Spec, []string{libRoot}, backupRoot, false); err != nil {
+		t.Fatalf("seed v1 patch: %v", err)
+	}
+
+	// Now inspect against v2 spec: must be ready + NeedsUpgrade=true.
+	st := inspectModPatch(spec, []string{libRoot}, backupRoot)
+	if st.State != modPatchReady || !st.NeedsUpgrade || !st.HasBackup {
+		t.Fatalf("expected modPatchReady with NeedsUpgrade=true and HasBackup=true, got %+v", st)
+	}
+	st, err := applyModPatch(spec, []string{libRoot}, backupRoot, false)
+	if err != nil {
+		t.Fatalf("safe upgrade applyModPatch failed: %v", err)
+	}
+	if st.State != modPatchApplied || st.NeedsUpgrade {
+		t.Fatalf("expected modPatchApplied after upgrade, got %+v", st)
+	}
+	// Restoring still recovers the true original bytes.
+	if _, err := restoreModPatch(spec, []string{libRoot}, backupRoot); err != nil {
+		t.Fatalf("restore after upgrade failed: %v", err)
+	}
+	restored, err := os.ReadFile(targetFile)
+	if err != nil || !bytes.Equal(restored, origBytes) {
+		t.Fatalf("expected true original restored, got %q (err=%v)", restored, err)
+	}
+
+	// Lobby preflight banner test: shows when patch is ready, applies in 1 click, hides when clean.
+	w, app := newTestClientWindow(t, false)
+	if err := os.WriteFile(targetFile, origBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	modsRoot, err := app.modsRootFn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := installSyncFixMod(modsRoot); err != nil {
+		t.Fatalf("installSyncFixMod: %v", err)
+	}
+	app.refreshSyncFixStatus()
+	app.workshopRootsFn = func() []string { return []string{libRoot} }
+	app.modPatchSpecsFn = func() []modPatchSpec { return []modPatchSpec{spec} }
+	app.refreshModPatches()
+	w.TestRender(nil)
+
+	if cards := w.ResolveID("lobby-preflight-card"); len(cards) != 1 {
+		t.Fatalf("expected 1 lobby-preflight-card when patch ready, got %v", cards)
+	}
+	if dups := w.TestDuplicateIDs(); len(dups) != 0 {
+		t.Fatalf("lobby preflight duplicate IDs: %v", dups)
+	}
+	btns := w.ResolveID("lobby-preflight-patch-all")
+	if len(btns) != 1 {
+		t.Fatalf("expected 1 lobby-preflight-patch-all button, got %v", btns)
+	}
+	if err := w.TestClick(btns[0]); err != nil {
+		t.Fatalf("click lobby-preflight-patch-all: %v", err)
+	}
+	w.TestRender(nil)
+
+	if cards := w.ResolveID("lobby-preflight-card"); len(cards) != 0 {
+		t.Fatalf("expected lobby-preflight-card hidden after all clean, got %v", cards)
 	}
 	if unconsumed := w.TestUnconsumedEvents(); len(unconsumed) != 0 {
 		t.Fatalf("unconsumed events: %v", unconsumed)

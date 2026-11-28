@@ -16,6 +16,12 @@ import (
 
 const defaultRelayPort = 42056
 
+const (
+	themeModeSystem = "system"
+	themeModeLight  = "light"
+	themeModeDark   = "dark"
+)
+
 // Config mirrors the Python client's config file so existing settings carry
 // over unchanged.
 type Config struct {
@@ -27,6 +33,7 @@ type Config struct {
 	HostP2P      bool     `json:"host_p2p,omitempty"`
 	HostLogSync  bool     `json:"host_log_sync,omitempty"`
 	MaxMembers   int      `json:"max_members,omitempty"`
+	ThemeMode    string   `json:"theme_mode,omitempty"` // system | light | dark
 }
 
 const maxRelayHistory = 20
@@ -41,7 +48,12 @@ func configPath() string {
 }
 
 func loadConfig() Config {
-	cfg := Config{RelayHost: "127.0.0.1", RelayPort: defaultRelayPort, DisplayName: defaultName()}
+	cfg := Config{
+		RelayHost:   "127.0.0.1",
+		RelayPort:   defaultRelayPort,
+		DisplayName: defaultName(),
+		ThemeMode:   themeModeSystem,
+	}
 	data, err := os.ReadFile(configPath())
 	if err != nil {
 		return cfg
@@ -67,7 +79,19 @@ func loadConfig() Config {
 	if stored.MaxMembers >= 0 && stored.MaxMembers <= protocol.MaxRoomMembers {
 		cfg.MaxMembers = stored.MaxMembers
 	}
+	cfg.ThemeMode = normalizeThemeMode(stored.ThemeMode)
 	return cfg
+}
+
+func normalizeThemeMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case themeModeLight:
+		return themeModeLight
+	case themeModeDark:
+		return themeModeDark
+	default:
+		return themeModeSystem
+	}
 }
 
 func normalizeRelayHistory(addresses []string) []string {

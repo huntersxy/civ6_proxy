@@ -413,6 +413,7 @@ void OnSyncCompleteHook(void* pSyncMgr) {
     InspectAutoArchiveStats(pSyncMgr, &elems, &buckets, &maxChain, &misplaced);
     LogInfo("SyncComplete: %.2f ms (archives=%u buckets=%u max_chain=%u)",
             ms, elems, buckets, maxChain);
+    g_deltaLogsThisTurn.store(0, std::memory_order_relaxed);
 }
 
 bool GetExeTextSection(HMODULE exeMod, uint8_t** outBase, size_t* outSize) {
@@ -497,6 +498,7 @@ bool ShouldSkipWonderCancelForPlayer(int32_t buildingIndex, const void* complete
 
 void OnSnapshotLoadedHook(void* pSyncMgr) {
     if (!pSyncMgr) return;
+    g_deltaLogsThisTurn.store(0, std::memory_order_relaxed);
     const uint8_t reqFlag = *(reinterpret_cast<const uint8_t*>(pSyncMgr) + 0x38);
     if (reqFlag != 0) {
         // Mid-game resync NetSnapshot (requested by RequestFullSnapshot) arrived.
@@ -1117,7 +1119,7 @@ bool InstallSyncFixOnce() {
     GetModuleFileNameA(nullptr, exePath, sizeof(exePath));
     HMODULE exeMod = GetModuleHandleW(nullptr);
     LogInfo("=======================================================");
-    LogInfo("Civ6SyncFix v1.5 (64-bit Sync + Post-Reload Fix + GameCore Fixes + Desync Telemetry)");
+    LogInfo("Civ6SyncFix v1.5.1 (64-bit Sync + Post-Reload Fix + GameCore Fixes + Desync Telemetry)");
     LogInfo("Process: %s | ExeBase: %p", exePath, exeMod);
 
     uint8_t* textBase = nullptr;

@@ -4,12 +4,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"image/png"
 	"io"
 	"log"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,6 +81,72 @@ func TestClientThemesUseReadableFontScale(t *testing.T) {
 		if theme.TextStyleCodeSmall.Size < 13 {
 			t.Fatalf("%s code small font size = %.1f, want >= 13", theme.Name, theme.TextStyleCodeSmall.Size)
 		}
+	}
+}
+
+func TestMaxMembersInputStaysInsideColumn(t *testing.T) {
+	w, app := newTestClientWindow(t, true)
+	app.snap.State = stateJoined
+	app.snap.MaxMembers = 0
+	app.activeCode = "K7M2P9Q4X8"
+	app.nameText = "xiey"
+	app.relayHistory = []string{"203.0.113.10:42056"}
+	w.TestRender(nil)
+
+	for _, f := range w.TestFindings(gui.DebugAll | gui.DebugLayoutInvariants) {
+		if strings.Contains(f, "max-members-input") {
+			t.Fatalf("layout overflow: %s", f)
+		}
+	}
+}
+
+func themeModeSegmentID(t *testing.T, w *gui.Window, index int) string {
+	t.Helper()
+	suffix := fmt.Sprintf("theme-mode:opt:%d", index)
+	for _, id := range w.EffectiveIDs() {
+		if id == suffix || strings.HasSuffix(id, ":"+suffix) {
+			return id
+		}
+	}
+	t.Fatalf("theme-mode segment %d not found in %v", index, w.ResolveID("theme-mode"))
+	return ""
+}
+
+func TestThemeModeSegmentSwitchesAndPersists(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	w, app := newTestClientWindow(t, false)
+	if app.themeMode != themeModeSystem {
+		t.Fatalf("expected default themeMode %q, got %q", themeModeSystem, app.themeMode)
+	}
+
+	if err := w.TestClick(themeModeSegmentID(t, w, 1)); err != nil {
+		t.Fatalf("click dark theme: %v", err)
+	}
+	if app.themeMode != themeModeDark {
+		t.Fatalf("expected themeMode %q, got %q", themeModeDark, app.themeMode)
+	}
+	if got := w.Theme().Name; got != "civ6-dark" {
+		t.Fatalf("expected civ6-dark theme, got %q", got)
+	}
+	if loadConfig().ThemeMode != themeModeDark {
+		t.Fatal("expected theme_mode=dark to persist")
+	}
+
+	if err := w.TestClick(themeModeSegmentID(t, w, 0)); err != nil {
+		t.Fatalf("click light theme: %v", err)
+	}
+	if app.themeMode != themeModeLight || w.Theme().Name != "civ6-light" {
+		t.Fatalf("light theme not applied: mode=%q theme=%q", app.themeMode, w.Theme().Name)
+	}
+
+	if err := w.TestClick(themeModeSegmentID(t, w, 2)); err != nil {
+		t.Fatalf("click system theme: %v", err)
+	}
+	if app.themeMode != themeModeSystem {
+		t.Fatalf("expected themeMode %q, got %q", themeModeSystem, app.themeMode)
+	}
+	if loadConfig().ThemeMode != themeModeSystem {
+		t.Fatal("expected theme_mode=system to persist")
 	}
 }
 

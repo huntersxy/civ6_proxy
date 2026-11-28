@@ -68,9 +68,14 @@ type clientApp struct {
 	logSeq      int64
 	autoScroll  bool
 
+	// Appearance
+	themeMode  string
+	lightTheme gui.Theme
+	darkTheme  gui.Theme
+
 	// Transient states
-	closing         bool
-	exportBusy      bool
+	closing          bool
+	exportBusy       bool
 	diag             diagState
 	netTest          netTestState
 	syncFixMod       syncFixModStatus
@@ -93,16 +98,20 @@ func newClientApp(s *session, cfg Config) *clientApp {
 	if cfg.MaxMembers > 0 {
 		maxMembersText = strconv.Itoa(cfg.MaxMembers)
 	}
+	lightTheme, darkTheme := civ6Themes()
 	app := &clientApp{
-		s:              s,
-		page:           pageLobby,
-		relayText:      win.FormatRelay(cfg.RelayHost, cfg.RelayPort),
-		relayHistory:   append([]string(nil), cfg.RelayHistory...),
-		nameText:       cfg.DisplayName,
-		maxMembersText: maxMembersText,
-		hostPCAP:       cfg.HostPCAP,
-		hostP2P:        cfg.HostP2P,
+		s:                s,
+		page:             pageLobby,
+		relayText:        win.FormatRelay(cfg.RelayHost, cfg.RelayPort),
+		relayHistory:     append([]string(nil), cfg.RelayHistory...),
+		nameText:         cfg.DisplayName,
+		maxMembersText:   maxMembersText,
+		hostPCAP:         cfg.HostPCAP,
+		hostP2P:          cfg.HostP2P,
 		hostLogSync:      cfg.HostLogSync,
+		themeMode:        normalizeThemeMode(cfg.ThemeMode),
+		lightTheme:       lightTheme,
+		darkTheme:        darkTheme,
 		autoScroll:       true,
 		modPatchExpanded: make(map[string]bool),
 	}
@@ -125,7 +134,6 @@ func newClientApp(s *session, cfg Config) *clientApp {
 
 func runNativeUI(s *session, cfg Config) error {
 	app := newClientApp(s, cfg)
-	lightTheme, darkTheme := civ6Themes()
 
 	stopTicker := make(chan struct{})
 	defer close(stopTicker)
@@ -192,9 +200,9 @@ func runNativeUI(s *session, cfg Config) error {
 		},
 	})
 
-	// Configure system light/dark tracking before Run so Windows paints a
-	// matching dark titlebar from the very first frame.
-	w.FollowSystemAppearance(lightTheme, darkTheme)
+	// Apply appearance before Run so Windows paints a matching titlebar
+	// from the very first frame (system follow or pinned light/dark).
+	app.applyThemeMode(w, app.themeMode, false)
 
 	notifyUI := func() {
 		if app.stopped.Load() {
@@ -1278,12 +1286,74 @@ func (a *clientApp) sidebarView(w *gui.Window) gui.View {
 				Padding:    gui.NoPadding,
 				SizeBorder: gui.NoBorder,
 			}),
+			a.sidebarThemeToggle(w),
 			// One-click SyncFix Mod installer card
 			a.sidebarSyncFixCard(w),
 			// Persistent live status summary card
 			subtlePanelView("sidebar-status-card", gui.FillFit, summaryItems...),
 		},
 	})
+}
+
+func (a *clientApp) sidebarThemeToggle(w *gui.Window) gui.View {
+	return gui.SegmentedControl(gui.SegmentedControlCfg{
+		ID:     "theme-mode",
+		Value:  a.themeMode,
+		Sizing: gui.FillFit,
+		A11YCfg: gui.A11YCfg{
+			A11YLabel: "外观主题",
+		},
+		Options: []gui.SegmentOption{
+			{Icon: gui.IconSunnyO, Value: themeModeLight},
+			{Icon: gui.IconMoon, Value: themeModeDark},
+			{Icon: gui.IconDesktop, Value: themeModeSystem},
+		},
+		OnSelect: func(val string, ctx gui.EventCtx) {
+			ctx.Consume()
+			gui.State[clientApp](ctx.Window).applyThemeMode(ctx.Window, val, true)
+		},
+	})
+}
+
+// applyThemeMode pins light/dark or resumes OS appearance following.
+// When persist is true the preference is written to config.json.
+func (a *clientApp) applyThemeMode(w *gui.Window, mode string, persist bool) {
+	mode = normalizeThemeMode(mode)
+	changed := a.themeMode != mode
+	a.themeMode = mode
+	switch mode {
+	case themeModeLight:
+		w.SetTheme(a.lightTheme)
+		w.TitlebarDark(false)
+	case themeModeDark:
+		w.SetTheme(a.darkTheme)
+		w.TitlebarDark(true)
+	default:
+		w.FollowSystemAppearance(a.lightTheme, a.darkTheme)
+	}
+	if persist && changed {
+		a.persistThemeMode(mode)
+	}
+}
+
+func (a *clientApp) persistThemeMode(mode string) {
+	mode = normalizeThemeMode(mode)
+	if a.s != nil {
+		a.s.updateConfig(func(cfg *Config) bool {
+			if normalizeThemeMode(cfg.ThemeMode) == mode {
+				return false
+			}
+			cfg.ThemeMode = mode
+			return true
+		})
+		return
+	}
+	cfg := loadConfig()
+	if normalizeThemeMode(cfg.ThemeMode) == mode {
+		return
+	}
+	cfg.ThemeMode = mode
+	_ = saveConfig(cfg)
 }
 
 func (a *clientApp) sidebarSyncFixCard(w *gui.Window) gui.View {

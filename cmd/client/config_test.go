@@ -77,6 +77,50 @@ func TestHostPCAPDefaultsOffAndPersists(t *testing.T) {
 	}
 }
 
+func TestThemeModeDefaultsSystemAndPersists(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+
+	cfg := loadConfig()
+	if cfg.ThemeMode != themeModeSystem {
+		t.Fatalf("expected ThemeMode to default to %q, got %q", themeModeSystem, cfg.ThemeMode)
+	}
+
+	legacy := []byte(`{"relay_host":"192.0.2.10","relay_port":42056,"display_name":"Player"}`)
+	if err := os.MkdirAll(filepath.Dir(configPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath(), legacy, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg = loadConfig()
+	if cfg.ThemeMode != themeModeSystem {
+		t.Fatalf("expected legacy config without theme_mode to default to %q", themeModeSystem)
+	}
+
+	cfg.ThemeMode = themeModeDark
+	if err := saveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := loadConfig()
+	if reloaded.ThemeMode != themeModeDark {
+		t.Fatalf("expected saved ThemeMode=%q to persist, got %q", themeModeDark, reloaded.ThemeMode)
+	}
+
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"", themeModeSystem},
+		{"SYSTEM", themeModeSystem},
+		{"light", themeModeLight},
+		{" Dark ", themeModeDark},
+		{"nope", themeModeSystem},
+	} {
+		if got := normalizeThemeMode(tc.in); got != tc.want {
+			t.Fatalf("normalizeThemeMode(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestParseMaxMembers(t *testing.T) {
 	for _, tc := range []struct {
 		in      string

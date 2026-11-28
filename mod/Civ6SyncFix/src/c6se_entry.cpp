@@ -43,7 +43,7 @@ const char* PluginGetName(C6SEPluginObj*) {
 }
 
 const char* PluginGetVersion(C6SEPluginObj*) {
-    return "1.5";
+    return "1.5.1";
 }
 
 const C6SEPluginVTable kPluginVTable = {

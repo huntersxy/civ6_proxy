@@ -50,10 +50,13 @@ func modPatchSummaryLine(st modPatchStatus) string {
 	switch st.State {
 	case modPatchApplied:
 		if st.HasBackup {
-			return "已应用联机修复补丁（保留 Mod 原有玩法）· 已保留原版备份"
+			return "已应用最新联机修复补丁（保留 Mod 原有玩法）· 已保留原版备份"
 		}
-		return "已应用联机修复补丁（保留 Mod 原有玩法）"
+		return "已应用最新联机修复补丁（保留 Mod 原有玩法）"
 	case modPatchReady:
+		if st.NeedsUpgrade {
+			return fmt.Sprintf("Workshop %s · 检测到旧版补丁，可安全升级到最新联机修复补丁", id)
+		}
 		return fmt.Sprintf("Workshop %s · 原版校验一致，可安全打补丁", id)
 	case modPatchMismatch:
 		return fmt.Sprintf("Workshop %s · 本地文件与预期原版不一致，如需覆盖可使用“强制打补丁”", id)
@@ -67,7 +70,9 @@ func modPatchFileBadge(f modPatchFileState) (string, gui.BadgeVariant) {
 	case !f.Exists:
 		return "文件缺失", gui.BadgeDefault
 	case f.MatchesPatched:
-		return "已应用补丁", gui.BadgeSuccess
+		return "已应用最新补丁", gui.BadgeSuccess
+	case f.MatchesLegacyPatch:
+		return "旧版补丁(可升级)", gui.BadgeInfo
 	case f.MatchesOriginal:
 		return "原版 MD5 一致", gui.BadgeInfo
 	default:

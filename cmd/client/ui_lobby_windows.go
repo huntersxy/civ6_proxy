@@ -15,18 +15,144 @@ import (
 )
 
 func (a *clientApp) lobbyView(w *gui.Window) gui.View {
+	items := []gui.View{
+		a.lobbyStatusBanner(w),
+	}
+	if alert := a.lobbyPreflightBanner(w); alert != nil {
+		items = append(items, alert)
+	}
+	items = append(items,
+		a.lobbyConnectionCard(w),
+		a.lobbyP2PCard(w),
+		a.lobbyMembersCard(w),
+	)
 	return gui.Column(gui.ContainerCfg{
 		ID:         "lobby-page",
 		Sizing:     gui.FillFill,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
 		Spacing:    gui.SpacingMedium,
-		Content: []gui.View{
-			a.lobbyStatusBanner(w),
-			a.lobbyConnectionCard(w),
-			a.lobbyP2PCard(w),
-			a.lobbyMembersCard(w),
-		},
+		Content:    items,
+	})
+}
+
+func (a *clientApp) lobbyPreflightBanner(w *gui.Window) gui.View {
+	t := gui.CurrentTheme()
+	st := a.syncFixMod
+
+	var readyCount, upgradeCount, mismatchCount int
+	for _, m := range a.modPatches {
+		switch m.State {
+		case modPatchReady:
+			readyCount++
+			if m.NeedsUpgrade {
+				upgradeCount++
+			}
+		case modPatchMismatch:
+			mismatchCount++
+		}
+	}
+
+	syncFixMissing := !st.Installed && !st.WorkshopInstalled
+	syncFixOutdated := st.Installed && !st.UpToDate
+	syncFixDup := st.Installed && st.WorkshopInstalled
+	syncFixIssue := syncFixMissing || syncFixOutdated || syncFixDup
+
+	if !syncFixIssue && readyCount == 0 && mismatchCount == 0 {
+		return nil
+	}
+
+	var parts []string
+	if syncFixMissing {
+		parts = append(parts, "未安装 Civ6SyncFix 同步修复 Mod")
+	} else if syncFixDup {
+		parts = append(parts, "工坊版与本地版 Civ6SyncFix 同时存在")
+	} else if syncFixOutdated {
+		parts = append(parts, "Civ6SyncFix 有新版本可更新")
+	}
+	if readyCount > 0 {
+		if upgradeCount == readyCount {
+			parts = append(parts, fmt.Sprintf("%d 个工坊 Mod 补丁可安全升级", readyCount))
+		} else if upgradeCount > 0 {
+			parts = append(parts, fmt.Sprintf("%d 个工坊 Mod 待打/可升级联机补丁", readyCount))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d 个工坊 Mod 待打联机补丁", readyCount))
+		}
+	}
+	if mismatchCount > 0 {
+		parts = append(parts, fmt.Sprintf("%d 个 Mod 补丁存在版本差异", mismatchCount))
+	}
+
+	badgeLabel := "联机前提醒"
+	badgeVariant := gui.BadgeInfo
+	if syncFixOutdated || syncFixDup || mismatchCount > 0 || upgradeCount > 0 {
+		badgeLabel = "建议更新"
+		badgeVariant = gui.BadgeWarning
+	}
+
+	rowItems := []gui.View{
+		gui.Badge(gui.BadgeCfg{Label: badgeLabel, Variant: badgeVariant}),
+		gui.Text(gui.TextCfg{
+			Text:      strings.Join(parts, " · "),
+			TextStyle: t.TextStyleSecondary,
+			Mode:      gui.TextModeWrap,
+			Sizing:    gui.FillFit,
+		}),
+	}
+	if syncFixIssue {
+		btnText := "安装 SyncFix"
+		if syncFixOutdated {
+			btnText = "更新 SyncFix"
+		} else if syncFixDup {
+			btnText = "处理重复安装"
+		}
+		rowItems = append(rowItems, gui.Button(gui.ButtonCfg{
+			ID:      "lobby-preflight-syncfix",
+			Label:   btnText,
+			Variant: gui.ButtonSecondary,
+			OnClick: func(ctx gui.EventCtx) {
+				ctx.Consume()
+				gui.State[clientApp](ctx.Window).openSyncFixDialog(ctx.Window)
+			},
+		}))
+	}
+	if readyCount > 0 {
+		rowItems = append(rowItems, gui.Button(gui.ButtonCfg{
+			ID:      "lobby-preflight-patch-all",
+			Label:   fmt.Sprintf("一键打补丁 (%d)", readyCount),
+			Variant: gui.ButtonPrimary,
+			OnClick: func(ctx gui.EventCtx) {
+				ctx.Consume()
+				gui.State[clientApp](ctx.Window).applyAllReadyModPatchesFromUI(ctx.Window)
+			},
+		}))
+	}
+	if readyCount > 0 || mismatchCount > 0 {
+		rowItems = append(rowItems, gui.Button(gui.ButtonCfg{
+			ID:      "lobby-preflight-goto-patch",
+			Label:   "查看补丁",
+			Variant: gui.ButtonGhost,
+			OnClick: func(ctx gui.EventCtx) {
+				ctx.Consume()
+				app := gui.State[clientApp](ctx.Window)
+				app.page = pageModPatch
+				app.refreshModPatches()
+				ctx.Window.InvalidateLayout()
+			},
+		}))
+	}
+
+	return gui.Row(gui.ContainerCfg{
+		ID:          "lobby-preflight-card",
+		Sizing:      gui.FillFit,
+		Color:       t.ColorPanel,
+		ColorBorder: t.ColorBorder,
+		SizeBorder:  gui.BorderThin,
+		Radius:      gui.RadiusLarge,
+		Padding:     gui.NewPadding(8, 12, 8, 12),
+		Spacing:     gui.SpacingSmall,
+		VAlign:      gui.VAlignMiddle,
+		Content:     rowItems,
 	})
 }
 
@@ -344,8 +470,10 @@ func (a *clientApp) lobbyConnectionCard(w *gui.Window) gui.View {
 						Text:        maxMembersDisplay,
 						Placeholder: "无限",
 						MaxLength:   8,
-						Disabled:    !canConnect,
-						Sizing:      gui.FillFit,
+						Disabled: !canConnect,
+						// Width opts out of the ~160 theme min-width floor.
+						Width:  104,
+						Sizing: gui.FillFit,
 						OnTextChanged: func(val string, ctx gui.EventCtx) {
 							ctx.Consume()
 							gui.State[clientApp](ctx.Window).maxMembersText = val
@@ -794,9 +922,9 @@ func (a *clientApp) lobbyMembersCard(w *gui.Window) gui.View {
 	rosterVariant := gui.BadgeDefault
 	if len(members) > 0 {
 		if a.snap.MaxMembers > 0 {
-			rosterLabel = fmt.Sprintf("%d / %d 在线 · 上限 %d", online, len(members), a.snap.MaxMembers)
+			rosterLabel = fmt.Sprintf("%d/%d · 上限 %d", online, len(members), a.snap.MaxMembers)
 		} else {
-			rosterLabel = fmt.Sprintf("%d / %d 在线 · 无限", online, len(members))
+			rosterLabel = fmt.Sprintf("%d/%d 在线", online, len(members))
 		}
 		rosterVariant = gui.BadgeSuccess
 	}
@@ -805,13 +933,14 @@ func (a *clientApp) lobbyMembersCard(w *gui.Window) gui.View {
 		Sizing:     gui.FillFit,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
+		Spacing:    gui.SpacingSmall,
 		VAlign:     gui.VAlignMiddle,
 		Content: []gui.View{
 			gui.Text(gui.TextCfg{
 				Text:      "房间成员",
 				TextStyle: t.TextStyleTitleSmall,
-				Sizing:    gui.FillFit,
 			}),
+			gui.Row(gui.ContainerCfg{Sizing: gui.FillFit, Padding: gui.NoPadding, SizeBorder: gui.NoBorder}),
 			gui.Badge(gui.BadgeCfg{
 				Label:   rosterLabel,
 				Variant: rosterVariant,
