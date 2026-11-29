@@ -2,12 +2,15 @@ package pcap
 
 import (
 	"bufio"
+	"compress/gzip"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -276,6 +279,159 @@ func flushAndClose(writer *bufio.Writer, file *os.File) error {
 	return errors.Join(writer.Flush(), file.Close())
 }
 
+var compressCapturesMu sync.Mutex
+
+// CompressFileGzip losslessly compresses srcPath to srcPath+".gz" atomically,
+// preserving modification time and removing srcPath upon success.
+func CompressFileGzip(srcPath string) error {
+	dstPath := srcPath + ".gz"
+	tmpPath := dstPath + ".tmp"
+	_ = os.Remove(tmpPath)
+
+	info, err := os.Stat(srcPath)
+	if err != nil {
+		return err
+	}
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		_ = in.Close()
+		return err
+	}
+	gw, err := gzip.NewWriterLevel(out, gzip.DefaultCompression)
+	if err != nil {
+		_ = out.Close()
+		_ = in.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	gw.Name = filepath.Base(srcPath)
+	gw.ModTime = info.ModTime()
+
+	_, copyErr := io.Copy(gw, in)
+	closeInErr := in.Close()
+	closeGwErr := gw.Close()
+	closeOutErr := out.Close()
+	if err := errors.Join(copyErr, closeInErr, closeGwErr, closeOutErr); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	_ = os.Chtimes(dstPath, info.ModTime(), info.ModTime())
+	if err := os.Remove(srcPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		_ = os.Remove(dstPath)
+		return err
+	}
+	return nil
+}
+
+// CompressOldCaptures compresses older .pcap files in dir into .pcap.gz while
+// leaving the active/latest capture session's .pcap files uncompressed.
+func CompressOldCaptures(dir, activePath string) error {
+	compressCapturesMu.Lock()
+	defer compressCapturesMu.Unlock()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+
+	type pcapEntry struct {
+		path    string
+		name    string
+		room    string
+		modTime time.Time
+	}
+	var pcaps []pcapEntry
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".pcap") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		p := filepath.Join(dir, entry.Name())
+		pcaps = append(pcaps, pcapEntry{
+			path:    p,
+			name:    entry.Name(),
+			room:    captureRoomFromName(entry.Name()),
+			modTime: info.ModTime(),
+		})
+	}
+	if len(pcaps) == 0 {
+		return nil
+	}
+
+	sort.Slice(pcaps, func(i, j int) bool {
+		if !pcaps[i].modTime.Equal(pcaps[j].modTime) {
+			return pcaps[i].modTime.After(pcaps[j].modTime)
+		}
+		return pcaps[i].name > pcaps[j].name
+	})
+
+	cleanActive := ""
+	anchorRoom := pcaps[0].room
+	anchorTime := pcaps[0].modTime
+	if activePath != "" {
+		cleanActive = filepath.Clean(activePath)
+		anchorRoom = captureRoomFromName(filepath.Base(cleanActive))
+		if info, err := os.Stat(cleanActive); err == nil {
+			anchorTime = info.ModTime()
+		}
+		for _, item := range pcaps {
+			if filepath.Clean(item.path) == cleanActive {
+				anchorRoom = item.room
+				anchorTime = item.modTime
+				break
+			}
+		}
+	}
+	keepNewestPath := filepath.Clean(pcaps[0].path)
+
+	var errs []error
+	for _, item := range pcaps {
+		cleanPath := filepath.Clean(item.path)
+		if cleanActive != "" && cleanPath == cleanActive {
+			continue
+		}
+		if cleanActive == "" && cleanPath == keepNewestPath {
+			continue
+		}
+		if anchorRoom != "" && item.room == anchorRoom && anchorTime.Sub(item.modTime) <= 24*time.Hour && item.modTime.Sub(anchorTime) <= 24*time.Hour {
+			continue
+		}
+		if err := CompressFileGzip(item.path); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func captureRoomFromName(name string) string {
+	lower := strings.ToLower(name)
+	if !strings.HasPrefix(lower, "civ6relay-") || !strings.HasSuffix(lower, ".pcap") {
+		return ""
+	}
+	stem := name[len("civ6relay-") : len(name)-len(".pcap")]
+	parts := strings.Split(stem, "-")
+	// Format: YYYYMMDD-HH-ROOM or YYYYMMDD-HH-ROOM-NN
+	if len(parts) < 3 || len(parts[0]) != 8 || len(parts[1]) != 2 {
+		return ""
+	}
+	return parts[2]
+}
+
 func pruneExpired(dir string, cutoff time.Time, active string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -283,11 +439,12 @@ func pruneExpired(dir string, cutoff time.Time, active string) error {
 	}
 	var failures []error
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".pcap") {
+		lower := strings.ToLower(entry.Name())
+		if entry.IsDir() || (!strings.HasSuffix(lower, ".pcap") && !strings.HasSuffix(lower, ".pcap.gz")) {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		if filepath.Clean(path) == filepath.Clean(active) {
+		if active != "" && filepath.Clean(path) == filepath.Clean(active) {
 			continue
 		}
 		info, err := entry.Info()

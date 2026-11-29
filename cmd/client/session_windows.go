@@ -178,21 +178,123 @@ func (s *session) pruneCaptures() {
 	s.mu.Lock()
 	recorder := s.recorder
 	logHost := s.logHost
+	activeClientLog := s.logPath
 	s.mu.Unlock()
+
 	activePath := ""
 	if recorder != nil {
 		activePath = recorder.Path()
 	}
+	if err := pcap.CompressOldCaptures(captureDirectory(), activePath); err != nil {
+		s.logWarn("压缩历史 PCAP 文件失败: %v", err)
+	}
 	if err := pcap.PruneExpired(captureDirectory(), time.Now(), activePath); err != nil {
 		s.logWarn("清理过期 PCAP 文件失败: %v", err)
 	}
+
 	activeLogDir := ""
 	if logHost != nil {
 		activeLogDir = logHost.SessionDir()
 	}
+	if err := logsync.ArchiveOldSessions(s.logBaseDir(), activeLogDir); err != nil {
+		s.logWarn("压缩历史收集日志失败: %v", err)
+	}
 	if err := logsync.PruneOldSessions(s.logBaseDir(), time.Now(), logsync.DefaultRetention, logsync.DefaultMaxSessions, activeLogDir); err != nil {
 		s.logWarn("清理过期收集日志失败: %v", err)
 	}
+
+	if err := compressOldClientLogs(clientLogsDirectory(), activeClientLog, time.Now()); err != nil {
+		s.logWarn("压缩历史客户端日志失败: %v", err)
+	}
+}
+
+func clientLogsDirectory() string {
+	base := os.Getenv("LOCALAPPDATA")
+	if base == "" {
+		base = os.TempDir()
+	}
+	return filepath.Join(base, "Civ6Relay", "logs")
+}
+
+func compressOldClientLogs(dir, activePath string, now time.Time) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	type logFileEntry struct {
+		path    string
+		name    string
+		modTime time.Time
+	}
+	var plainLogs []logFileEntry
+	var gzLogs []logFileEntry
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		lower := strings.ToLower(name)
+		if !strings.HasPrefix(lower, "client-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		item := logFileEntry{path: p, name: name, modTime: info.ModTime()}
+		if strings.HasSuffix(lower, ".gz") {
+			gzLogs = append(gzLogs, item)
+		} else if strings.Contains(lower, ".log") {
+			plainLogs = append(plainLogs, item)
+		}
+	}
+
+	cutoff := now.Add(-logsync.DefaultRetention)
+	var errs []error
+	if len(plainLogs) > 0 {
+		slices.SortFunc(plainLogs, func(a, b logFileEntry) int {
+			if !a.modTime.Equal(b.modTime) {
+				if a.modTime.After(b.modTime) {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(b.name, a.name)
+		})
+		keepPlain := ""
+		if activePath != "" {
+			keepPlain = filepath.Clean(activePath)
+		} else {
+			keepPlain = filepath.Clean(plainLogs[0].path)
+		}
+		for _, item := range plainLogs {
+			if filepath.Clean(item.path) == keepPlain {
+				continue
+			}
+			if item.modTime.Before(cutoff) {
+				if err := os.Remove(item.path); err != nil && !os.IsNotExist(err) {
+					errs = append(errs, err)
+				}
+				continue
+			}
+			if err := pcap.CompressFileGzip(item.path); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+
+	for _, gz := range gzLogs {
+		if gz.modTime.Before(cutoff) {
+			if err := os.Remove(gz.path); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (s *session) openLog() {

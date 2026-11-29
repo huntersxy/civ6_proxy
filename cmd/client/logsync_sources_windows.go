@@ -165,7 +165,7 @@ func discoverLocalLogSourcesForSession(sessionStart time.Time) []logsync.SourceS
 	relayActiveCutoff := sessionStart.Add(-relayLogActiveGrace)
 	for idx, fi := range recentMatchingFiles(relayLogs, func(name string) bool {
 		lower := strings.ToLower(name)
-		return strings.HasPrefix(lower, "client-") && strings.Contains(lower, ".log")
+		return strings.HasPrefix(lower, "client-") && strings.Contains(lower, ".log") && !strings.HasSuffix(lower, ".gz")
 	}, 2) {
 		if fi.modTime.Before(relayCutoff) {
 			continue

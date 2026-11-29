@@ -1,6 +1,7 @@
 package logsync
 
 import (
+	"archive/zip"
 	"bytes"
 	"fmt"
 	"io"
@@ -1059,4 +1060,93 @@ func filesEqual(a, b string) bool {
 		return false
 	}
 	return bytes.Equal(da, db)
+}
+
+func TestArchiveOldSessionsKeepsLatestPlainAndPrunesZip(t *testing.T) {
+	baseDir := t.TempDir()
+	now := time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC)
+
+	makeSession := func(name, relFile string, content []byte, age time.Duration) string {
+		dir := filepath.Join(baseDir, name)
+		full := filepath.Join(dir, relFile)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ts := now.Add(-age)
+		_ = os.Chtimes(full, ts, ts)
+		_ = os.Chtimes(dir, ts, ts)
+		return dir
+	}
+
+	old1Payload := []byte("old session 1 payload\nline2\n")
+	old2Payload := []byte("old session 2 payload\nline2\n")
+	latestPayload := []byte("latest session plain\n")
+
+	old1Dir := makeSession("20261101_100000_ROOM1", filepath.Join("host", "civ6_logs", "Lua.log"), old1Payload, 20*24*time.Hour)
+	old2Dir := makeSession("20261127_100000_ROOM2", filepath.Join("guest", "civ6_logs", "net.log"), old2Payload, 2*24*time.Hour)
+	latestDir := makeSession("20261129_100000_ROOM3", filepath.Join("host", "env_check.txt"), latestPayload, time.Hour)
+
+	if err := ArchiveOldSessions(baseDir, ""); err != nil {
+		t.Fatalf("ArchiveOldSessions: %v", err)
+	}
+
+	if _, err := os.Stat(old1Dir); !os.IsNotExist(err) {
+		t.Fatalf("expected old1Dir archived and removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(old2Dir); !os.IsNotExist(err) {
+		t.Fatalf("expected old2Dir archived and removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(latestDir); err != nil {
+		t.Fatalf("expected latestDir kept plain, stat err=%v", err)
+	}
+	if _, err := os.Stat(latestDir + ".zip"); !os.IsNotExist(err) {
+		t.Fatalf("expected latestDir.zip not created, stat err=%v", err)
+	}
+
+	zr, err := zip.OpenReader(old1Dir + ".zip")
+	if err != nil {
+		t.Fatalf("open old1.zip: %v", err)
+	}
+	if len(zr.File) != 1 || zr.File[0].Name != "host/civ6_logs/Lua.log" {
+		_ = zr.Close()
+		t.Fatalf("unexpected zip entries: %+v", zr.File)
+	}
+	rc, err := zr.File[0].Open()
+	if err != nil {
+		_ = zr.Close()
+		t.Fatal(err)
+	}
+	unzipped, err := io.ReadAll(rc)
+	_ = rc.Close()
+	_ = zr.Close()
+	if err != nil || !bytes.Equal(unzipped, old1Payload) {
+		t.Fatalf("unzipped mismatch: err=%v got=%q want=%q", err, unzipped, old1Payload)
+	}
+
+	activeCustom := makeSession("20261128_100000_ROOM4", filepath.Join("host", "env_check.txt"), []byte("active\n"), 24*time.Hour)
+	if err := ArchiveOldSessions(baseDir, activeCustom); err != nil {
+		t.Fatalf("ArchiveOldSessions activeCustom: %v", err)
+	}
+	if _, err := os.Stat(activeCustom); err != nil {
+		t.Fatalf("expected explicit activeDir preserved plain: %v", err)
+	}
+	if _, err := os.Stat(latestDir + ".zip"); err != nil {
+		t.Fatalf("expected non-active latestDir archived when activeCustom specified: %v", err)
+	}
+
+	if err := PruneOldSessions(baseDir, now, 14*24*time.Hour, 10, activeCustom); err != nil {
+		t.Fatalf("PruneOldSessions: %v", err)
+	}
+	if _, err := os.Stat(old1Dir + ".zip"); !os.IsNotExist(err) {
+		t.Fatalf("expected expired zip pruned, stat err=%v", err)
+	}
+	if _, err := os.Stat(old2Dir + ".zip"); err != nil {
+		t.Fatalf("expected recent zip retained: %v", err)
+	}
+	if _, err := os.Stat(activeCustom); err != nil {
+		t.Fatalf("expected active session retained: %v", err)
+	}
 }

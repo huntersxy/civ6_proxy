@@ -1,8 +1,11 @@
 package logsync
 
 import (
+	"archive/zip"
+	"compress/flate"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -395,6 +398,10 @@ func StartHostController(cfg HostConfig) (*HostController, error) {
 		return nil, err
 	}
 	_ = PruneOldSessions(cfg.BaseDir, now, cfg.Retention, cfg.MaxSessions, sessionDir)
+	go func(baseDir, activeDir string) {
+		_ = ArchiveOldSessions(baseDir, activeDir)
+		_ = PruneOldSessions(baseDir, time.Now(), cfg.Retention, cfg.MaxSessions, activeDir)
+	}(cfg.BaseDir, sessionDir)
 
 	hostDirName := formatMemberDir(1, true, cfg.HostMemberID, cfg.HostName, cfg.HostComputer)
 	hostWriter, err := newMemberWriter(filepath.Join(sessionDir, hostDirName))
@@ -991,8 +998,160 @@ func createUniqueSessionDir(baseDir, roomCode string, now time.Time) (string, st
 	return "", "", errors.New("too many log collection sessions share the same timestamp")
 }
 
-// PruneOldSessions removes session directories inside baseDir that are older
-// than retention or exceed maxSessions, never removing activeDir.
+var archiveSessionsMu sync.Mutex
+
+// ArchiveOldSessions losslessly compresses completed session directories older
+// than the latest session (or activeDir if provided) into <session>.zip files,
+// leaving the latest session directory in plain uncompressed form.
+func ArchiveOldSessions(baseDir, activeDir string) error {
+	archiveSessionsMu.Lock()
+	defer archiveSessionsMu.Unlock()
+
+	entries, err := os.ReadDir(baseDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+
+	type sessionDirEntry struct {
+		path    string
+		name    string
+		modTime time.Time
+	}
+	var dirs []sessionDirEntry
+	for _, entry := range entries {
+		if !entry.IsDir() || !looksLikeSessionDir(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		dirs = append(dirs, sessionDirEntry{
+			path:    filepath.Join(baseDir, entry.Name()),
+			name:    entry.Name(),
+			modTime: info.ModTime(),
+		})
+	}
+	if len(dirs) == 0 {
+		return nil
+	}
+
+	sort.Slice(dirs, func(i, j int) bool {
+		if dirs[i].name != dirs[j].name {
+			return dirs[i].name > dirs[j].name
+		}
+		return dirs[i].modTime.After(dirs[j].modTime)
+	})
+
+	keepPlain := ""
+	if activeDir != "" {
+		keepPlain = filepath.Clean(activeDir)
+	} else {
+		keepPlain = filepath.Clean(dirs[0].path)
+	}
+
+	var errs []error
+	for _, d := range dirs {
+		if filepath.Clean(d.path) == keepPlain {
+			continue
+		}
+		zipPath := d.path + ".zip"
+		if err := archiveSessionDirToZip(d.path, zipPath, d.modTime); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := os.RemoveAll(d.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func archiveSessionDirToZip(srcDir, zipPath string, dirModTime time.Time) error {
+	tmpPath := zipPath + ".tmp"
+	_ = os.Remove(tmpPath)
+
+	outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	cleanupTmp := func() {
+		_ = outFile.Close()
+		_ = os.Remove(tmpPath)
+	}
+
+	zw := zip.NewWriter(outFile)
+	zw.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) {
+		return flate.NewWriter(w, flate.DefaultCompression)
+	})
+
+	walkErr := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if strings.HasSuffix(strings.ToLower(d.Name()), ".tmp") {
+			return nil
+		}
+		rel, err := filepath.Rel(srcDir, path)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		hdr, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		hdr.Name = filepath.ToSlash(rel)
+		hdr.Method = zip.Deflate
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(w, in)
+		closeInErr := in.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeInErr
+	})
+	if walkErr != nil {
+		_ = zw.Close()
+		cleanupTmp()
+		return walkErr
+	}
+	if err := zw.Close(); err != nil {
+		cleanupTmp()
+		return err
+	}
+	if err := outFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, zipPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if !dirModTime.IsZero() {
+		_ = os.Chtimes(zipPath, dirModTime, dirModTime)
+	}
+	return nil
+}
+
+// PruneOldSessions removes session directories and archived .zip files inside baseDir
+// that are older than retention or exceed maxSessions, never removing activeDir.
 func PruneOldSessions(baseDir string, now time.Time, retention time.Duration, maxSessions int, activeDir string) error {
 	if retention <= 0 {
 		retention = DefaultRetention
@@ -1014,24 +1173,28 @@ func PruneOldSessions(baseDir string, now time.Time, retention time.Duration, ma
 	type sessionEntry struct {
 		path    string
 		modTime time.Time
-		name    string
+		key     string
 	}
 	var sessions []sessionEntry
 	for _, entry := range entries {
-		if !entry.IsDir() || !looksLikeSessionDir(entry.Name()) {
+		name := entry.Name()
+		isDirSession := entry.IsDir() && looksLikeSessionDir(name)
+		isZipSession := !entry.IsDir() && looksLikeSessionZip(name)
+		if !isDirSession && !isZipSession {
 			continue
 		}
-		full := filepath.Join(baseDir, entry.Name())
+		full := filepath.Join(baseDir, name)
 		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
-		sessions = append(sessions, sessionEntry{path: full, modTime: info.ModTime(), name: entry.Name()})
+		key := strings.TrimSuffix(name, ".zip")
+		sessions = append(sessions, sessionEntry{path: full, modTime: info.ModTime(), key: key})
 	}
-	// Sort newest first by folder timestamp name (and mtime tie-breaker).
+	// Sort newest first by folder timestamp key (and mtime tie-breaker).
 	sort.Slice(sessions, func(i, j int) bool {
-		if sessions[i].name != sessions[j].name {
-			return sessions[i].name > sessions[j].name
+		if sessions[i].key != sessions[j].key {
+			return sessions[i].key > sessions[j].key
 		}
 		return sessions[i].modTime.After(sessions[j].modTime)
 	})
@@ -1048,6 +1211,13 @@ func PruneOldSessions(baseDir string, now time.Time, retention time.Duration, ma
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func looksLikeSessionZip(name string) bool {
+	if !strings.HasSuffix(strings.ToLower(name), ".zip") {
+		return false
+	}
+	return looksLikeSessionDir(name[:len(name)-4])
 }
 
 func looksLikeSessionDir(name string) bool {

@@ -3,7 +3,9 @@
 package main
 
 import (
+	"compress/gzip"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -185,5 +187,94 @@ func TestDiscoverLocalLogSourcesAndEnvCheckParity(t *testing.T) {
 		if !strings.Contains(envText, section) {
 			t.Fatalf("env_check.txt missing %q", section)
 		}
+	}
+}
+
+func TestCompressOldClientLogsAndIgnoreGzipInDiscovery(t *testing.T) {
+	localApp := t.TempDir()
+	roamingApp := t.TempDir()
+	tmpDir := t.TempDir()
+	t.Setenv("LOCALAPPDATA", localApp)
+	t.Setenv("APPDATA", roamingApp)
+	t.Setenv("TEMP", tmpDir)
+	t.Setenv("TMP", tmpDir)
+
+	origCivStartFn := civ6StartTimeFn
+	defer func() { civ6StartTimeFn = origCivStartFn }()
+	civ6StartTimeFn = func() (time.Time, bool) { return time.Time{}, false }
+
+	logsDir := filepath.Join(localApp, "Civ6Relay", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC)
+
+	writeLog := func(name, content string, age time.Duration) string {
+		p := filepath.Join(logsDir, name)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ts := now.Add(-age)
+		_ = os.Chtimes(p, ts, ts)
+		return p
+	}
+
+	pExpired := writeLog("client-20261001.log", "expired\n", 30*24*time.Hour)
+	pExpiredGz := writeLog("client-20261002.log.gz", "expired-gz\n", 30*24*time.Hour)
+	pRotated := writeLog("client-20261128.log.1", "rotated-line\n", 24*time.Hour)
+	pYesterday := writeLog("client-20261128.log", "yesterday-line\n", 12*time.Hour)
+	pLatest := writeLog("client-20261129.log", "today-active-line\n", 10*time.Minute)
+
+	if err := compressOldClientLogs(logsDir, pLatest, now); err != nil {
+		t.Fatalf("compressOldClientLogs: %v", err)
+	}
+
+	if _, err := os.Stat(pLatest); err != nil {
+		t.Fatalf("expected latest client log kept plain: %v", err)
+	}
+	if _, err := os.Stat(pYesterday); !os.IsNotExist(err) {
+		t.Fatalf("expected old client log replaced by .gz, stat err=%v", err)
+	}
+	if _, err := os.Stat(pRotated); !os.IsNotExist(err) {
+		t.Fatalf("expected old rotated log replaced by .gz, stat err=%v", err)
+	}
+	if _, err := os.Stat(pExpired); !os.IsNotExist(err) {
+		t.Fatalf("expected expired .log pruned, stat err=%v", err)
+	}
+	if _, err := os.Stat(pExpired + ".gz"); !os.IsNotExist(err) {
+		t.Fatalf("expected expired .log.gz not created, stat err=%v", err)
+	}
+	if _, err := os.Stat(pExpiredGz); !os.IsNotExist(err) {
+		t.Fatalf("expected pre-existing expired .log.gz pruned, stat err=%v", err)
+	}
+
+	f, err := os.Open(pYesterday + ".gz")
+	if err != nil {
+		t.Fatalf("open yesterday.log.gz: %v", err)
+	}
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(gz)
+	_ = gz.Close()
+	_ = f.Close()
+	if err != nil || string(got) != "yesterday-line\n" {
+		t.Fatalf("decompressed mismatch: err=%v got=%q", err, string(got))
+	}
+
+	specs := discoverLocalLogSourcesForSession(now)
+	var sawLatest bool
+	for _, s := range specs {
+		if strings.HasSuffix(strings.ToLower(s.RelPath), ".gz") {
+			t.Fatalf("compressed log should not be discovered as stream source: %s", s.RelPath)
+		}
+		if s.RelPath == "relay_logs/client-20261129.log" {
+			sawLatest = true
+		}
+	}
+	if !sawLatest {
+		t.Fatalf("expected latest plain relay log in specs, got %+v", specs)
 	}
 }

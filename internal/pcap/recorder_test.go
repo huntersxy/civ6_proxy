@@ -1,6 +1,8 @@
 package pcap
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"io"
 	"os"
@@ -144,5 +146,73 @@ func TestRecorderCopiesPacketsBeforeReturning(t *testing.T) {
 	}
 	if string(data[40:]) != string([]byte{0x45, 0x10, 0x20}) {
 		t.Fatalf("recorded bytes changed after capture: %x", data[40:])
+	}
+}
+
+func TestCompressOldCapturesAndPruneGzip(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC)
+
+	writeCap := func(name string, payload []byte, age time.Duration) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ts := now.Add(-age)
+		_ = os.Chtimes(p, ts, ts)
+		return p
+	}
+
+	payloadExpired := []byte("expired-room-pcap-bytes")
+	payloadOld := []byte("older-room-pcap-bytes-lossless")
+	payloadCur1 := []byte("active-room-hour1")
+	payloadCur2 := []byte("active-room-hour2")
+
+	pExpired := writeCap("civ6relay-20261015-10-OLD1.pcap", payloadExpired, 45*24*time.Hour)
+	pOld := writeCap("civ6relay-20261128-10-OLD2.pcap", payloadOld, 24*time.Hour)
+	pCur1 := writeCap("civ6relay-20261129-10-CUR1.pcap", payloadCur1, 2*time.Hour)
+	pCur2 := writeCap("civ6relay-20261129-11-CUR1.pcap", payloadCur2, time.Hour)
+
+	if err := CompressOldCaptures(dir, pCur2); err != nil {
+		t.Fatalf("CompressOldCaptures: %v", err)
+	}
+
+	if _, err := os.Stat(pCur1); err != nil {
+		t.Fatalf("expected same active room hour1 pcap kept plain: %v", err)
+	}
+	if _, err := os.Stat(pCur2); err != nil {
+		t.Fatalf("expected active pcap kept plain: %v", err)
+	}
+	if _, err := os.Stat(pOld); !os.IsNotExist(err) {
+		t.Fatalf("expected old pcap replaced by .gz, stat err=%v", err)
+	}
+	if _, err := os.Stat(pExpired); !os.IsNotExist(err) {
+		t.Fatalf("expected expired pcap replaced by .gz, stat err=%v", err)
+	}
+
+	f, err := os.Open(pOld + ".gz")
+	if err != nil {
+		t.Fatalf("open pOld.gz: %v", err)
+	}
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	gotOld, err := io.ReadAll(gz)
+	_ = gz.Close()
+	_ = f.Close()
+	if err != nil || !bytes.Equal(gotOld, payloadOld) {
+		t.Fatalf("decompressed mismatch: err=%v got=%q want=%q", err, gotOld, payloadOld)
+	}
+
+	if err := pruneExpired(dir, now.Add(-DefaultRetention), pCur2); err != nil {
+		t.Fatalf("pruneExpired: %v", err)
+	}
+	if _, err := os.Stat(pExpired + ".gz"); !os.IsNotExist(err) {
+		t.Fatalf("expected expired .pcap.gz pruned, stat err=%v", err)
+	}
+	if _, err := os.Stat(pOld + ".gz"); err != nil {
+		t.Fatalf("expected recent .pcap.gz retained: %v", err)
 	}
 }
