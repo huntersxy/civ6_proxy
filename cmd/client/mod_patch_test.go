@@ -28,18 +28,24 @@ func TestModPatchSpecsMetadata(t *testing.T) {
 			if len(f.ExpectedOrigMD5) != 32 {
 				t.Fatalf("%s/%s: invalid expected orig MD5 %q", spec.WorkshopID, f.RelPath, f.ExpectedOrigMD5)
 			}
+			expectedPatched := f.ExpectedPatchedMD5
+			if len(f.Replacements) == 0 {
+				if strings.TrimSpace(f.PatchedContent) == "" {
+					t.Fatalf("%s/%s: empty patched content", spec.WorkshopID, f.RelPath)
+				}
+				expectedPatched = md5Hex([]byte(f.PatchedContent))
+			} else if len(expectedPatched) != 32 {
+				t.Fatalf("%s/%s: replacement patch missing valid ExpectedPatchedMD5 %q", spec.WorkshopID, f.RelPath, expectedPatched)
+			}
 			for _, leg := range f.LegacyPatchedMD5s {
 				if len(leg) != 32 {
 					t.Fatalf("%s/%s: invalid legacy patched MD5 %q", spec.WorkshopID, f.RelPath, leg)
 				}
-				if strings.EqualFold(leg, md5Hex([]byte(f.PatchedContent))) {
+				if strings.EqualFold(leg, expectedPatched) {
 					t.Fatalf("%s/%s: legacy MD5 %q matches current patched MD5", spec.WorkshopID, f.RelPath, leg)
 				}
 			}
-			if strings.TrimSpace(f.PatchedContent) == "" {
-				t.Fatalf("%s/%s: empty patched content", spec.WorkshopID, f.RelPath)
-			}
-			if strings.EqualFold(md5Hex([]byte(f.PatchedContent)), f.ExpectedOrigMD5) {
+			if strings.EqualFold(expectedPatched, f.ExpectedOrigMD5) {
 				t.Fatalf("%s/%s: patched content MD5 must differ from expected original MD5", spec.WorkshopID, f.RelPath)
 			}
 		}
@@ -551,5 +557,119 @@ func TestModPatchLegacyUpgradeAndLobbyPreflight(t *testing.T) {
 	}
 	if unconsumed := w.TestUnconsumedEvents(); len(unconsumed) != 0 {
 		t.Fatalf("unconsumed events: %v", unconsumed)
+	}
+}
+
+func TestModPatchReplacementsIncrementalBackupAndLaunchDialog(t *testing.T) {
+	libRoot := filepath.Join(t.TempDir(), "SteamLibrary")
+	backupRoot := filepath.Join(t.TempDir(), "backups")
+	workshopID := "999004"
+	modDir := filepath.Join(libRoot, "steamapps", "workshop", "content", civ6SteamAppID, workshopID)
+	if err := os.MkdirAll(filepath.Join(modDir, "ui"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	orig1 := []byte("orig file1\r\n")
+	patched1 := "patched file1\r\n"
+	orig2 := []byte("alpha\r\nreplaceMe()\r\nomega\r\n")
+	patched2 := []byte("alpha\r\nsafeCall()\r\nomega\r\n")
+	p1 := filepath.Join(modDir, "ui", "a.lua")
+	p2 := filepath.Join(modDir, "ui", "b.lua")
+	if err := os.WriteFile(p1, orig1, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p2, orig2, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Apply v1 (1 file).
+	v1Spec := modPatchSpec{
+		WorkshopID: workshopID,
+		Name:       "Two-File Test Mod",
+		Files: []modPatchFileSpec{
+			{RelPath: "ui/a.lua", ExpectedOrigMD5: md5Hex(orig1), PatchedContent: patched1},
+		},
+	}
+	if _, err := applyModPatch(v1Spec, []string{libRoot}, backupRoot, false); err != nil {
+		t.Fatalf("apply v1: %v", err)
+	}
+
+	// Upgrade to v2 adding ui/b.lua via Replacements -> must mark NeedsUpgrade=true,
+	// preserve ui/a.lua original backup, and back up ui/b.lua before modifying it.
+	v2Spec := modPatchSpec{
+		WorkshopID: workshopID,
+		Name:       "Two-File Test Mod",
+		Files: []modPatchFileSpec{
+			{RelPath: "ui/a.lua", ExpectedOrigMD5: md5Hex(orig1), PatchedContent: patched1},
+			{
+				RelPath:            "ui/b.lua",
+				ExpectedOrigMD5:    md5Hex(orig2),
+				ExpectedPatchedMD5: md5Hex(patched2),
+				Replacements:       []modPatchReplace{{Old: "replaceMe()", New: "safeCall()"}},
+			},
+		},
+	}
+	st := inspectModPatch(v2Spec, []string{libRoot}, backupRoot)
+	if st.State != modPatchReady || !st.NeedsUpgrade {
+		t.Fatalf("expected modPatchReady with NeedsUpgrade=true, got %+v", st)
+	}
+
+	// Verify launchCiv6 opens patch dialog and "一键打补丁并启动" applies & launches.
+	w, app := newTestClientWindow(t, false)
+	var launched []string
+	app.openURLFn = func(u string) error {
+		launched = append(launched, u)
+		return nil
+	}
+	app.workshopRootsFn = func() []string { return []string{libRoot} }
+	app.patchBackupDirFn = func() string { return backupRoot }
+	app.modPatchSpecsFn = func() []modPatchSpec { return []modPatchSpec{v2Spec} }
+	app.refreshModPatches()
+	w.TestRender(nil)
+
+	app.launchCiv6(w)
+	w.TestRender(nil)
+	if len(launched) != 0 {
+		t.Fatalf("expected launch deferred while unpatched mod ready, got %v", launched)
+	}
+	btns := w.ResolveID("launch-patch-and-run")
+	if len(btns) != 1 {
+		t.Fatalf("expected 1 launch-patch-and-run button, got %v", btns)
+	}
+	if err := w.TestClick(btns[0]); err != nil {
+		t.Fatalf("click launch-patch-and-run: %v", err)
+	}
+	w.TestRender(nil)
+	if len(launched) != 1 || launched[0] != civ6LaunchSteamURI {
+		t.Fatalf("expected steam launch after patching, got %v", launched)
+	}
+
+	// Restore must recover original bytes of BOTH files!
+	if _, err := restoreModPatch(v2Spec, []string{libRoot}, backupRoot); err != nil {
+		t.Fatalf("restore v2: %v", err)
+	}
+	got1, _ := os.ReadFile(p1)
+	got2, _ := os.ReadFile(p2)
+	if !bytes.Equal(got1, orig1) || !bytes.Equal(got2, orig2) {
+		t.Fatalf("restore mismatch: got1=%q got2=%q", got1, got2)
+	}
+}
+
+func TestUpdatedSessionFixesPresentInSpecs(t *testing.T) {
+	specs := modPatchSpecs()
+	byID := make(map[string]modPatchSpec, len(specs))
+	for _, s := range specs {
+		byID[s.WorkshopID] = s
+	}
+	if strings.Contains(byID["3536386676"].Files[0].PatchedContent, "Events.TurnEnd") ||
+		!strings.Contains(byID["3536386676"].Files[0].PatchedContent, "PRO_APMS_BESIEGING") {
+		t.Fatalf("expected APMS_GP v2 to use PRO_APMS_BESIEGING without Events.TurnEnd")
+	}
+	awase := byID["3676624054"].Files[1].PatchedContent
+	if strings.Contains(awase, "tonumber(pCity:GetProperty(") {
+		t.Fatalf("expected AWASE_MOD_0227_Gameplay v3 to capture GetProperty result before tonumber()")
+	}
+	if len(byID["2428969051"].Files) != 2 || byID["2428969051"].Files[1].RelPath != "ui/dmt_yieldcalculator.lua" {
+		t.Fatalf("expected 2428969051 spec to patch ui/dmt_yieldcalculator.lua, got %+v", byID["2428969051"].Files)
 	}
 }

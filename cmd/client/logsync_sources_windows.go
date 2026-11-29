@@ -21,8 +21,8 @@ const (
 	legacyDX12SyncFixWorkshopID = "3823991616"
 	civ6InitialTailBytes        = 8 << 20  // tail latest 8 MiB if active log is already huge at sync start
 	civ6SegmentMaxBytes         = 32 << 20 // rotate remote segment every 32 MiB during marathon games
-	civ6MaxBacklogBytes         = 16 << 20 // fast-forward if unread burst backlog exceeds 16 MiB
-	civ6BacklogTailBytes        = 4 << 20  // retain latest 4 MiB after a burst fast-forward
+	civ6MaxBacklogBytes         = 6 << 20  // fast-forward if unread burst backlog exceeds 6 MiB (e.g. resync dumps)
+	civ6BacklogTailBytes        = 2 << 20  // retain latest 2 MiB after a burst fast-forward
 	relayLogInitialTailBytes    = 512 << 10
 	relayLogSegmentMaxBytes     = 16 << 20
 	relayLogMaxBacklogBytes     = 4 << 20
@@ -200,17 +200,24 @@ func discoverLocalLogSourcesForSession(sessionStart time.Time) []logsync.SourceS
 	// 3. Current-session PCAP captures only (modified on or after sessionStart - 30s, <= 30 MiB total).
 	pcapCutoff := sessionStart.Add(-pcapSessionGrace)
 	var pcapTotal int64
-	for _, fi := range recentMatchingFiles(relayCaptures, func(name string) bool {
+	for idx, fi := range recentMatchingFiles(relayCaptures, func(name string) bool {
 		return strings.EqualFold(filepath.Ext(name), ".pcap")
 	}, 2) {
 		if fi.modTime.Before(pcapCutoff) {
 			continue
 		}
-		if pcapTotal+fi.size > maxTotalPCAPCollectBytes {
+		remaining := maxTotalPCAPCollectBytes - pcapTotal
+		if remaining <= 0 {
 			continue
 		}
-		remaining := maxTotalPCAPCollectBytes - pcapTotal
-		pcapTotal += fi.size
+		if idx > 0 && fi.size > remaining {
+			continue
+		}
+		contrib := fi.size
+		if contrib > remaining {
+			contrib = remaining
+		}
+		pcapTotal += contrib
 		specs = append(specs, logsync.SourceSpec{
 			RelPath:  "relay_captures/" + fi.name,
 			FullPath: fi.fullPath,

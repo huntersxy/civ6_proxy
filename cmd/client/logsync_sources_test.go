@@ -278,3 +278,51 @@ func TestCompressOldClientLogsAndIgnoreGzipInDiscovery(t *testing.T) {
 		t.Fatalf("expected latest plain relay log in specs, got %+v", specs)
 	}
 }
+
+func TestCaptureDiscoveryKeepsGrowingNewestBeyond30MiB(t *testing.T) {
+	localApp := t.TempDir()
+	t.Setenv("LOCALAPPDATA", localApp)
+	t.Setenv("APPDATA", t.TempDir())
+	tmpDir := t.TempDir()
+	t.Setenv("TEMP", tmpDir)
+	t.Setenv("TMP", tmpDir)
+
+	origCivStartFn := civ6StartTimeFn
+	defer func() { civ6StartTimeFn = origCivStartFn }()
+	civ6StartTimeFn = func() (time.Time, bool) { return time.Time{}, false }
+
+	relayCaps := filepath.Join(localApp, "Civ6Relay", "captures")
+	if err := os.MkdirAll(relayCaps, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessionStart := time.Date(2026, time.November, 29, 13, 0, 0, 0, time.UTC)
+
+	pOld := filepath.Join(relayCaps, "civ6relay-20261129-12-ROOM.pcap")
+	if err := os.WriteFile(pOld, make([]byte, 20<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(pOld, sessionStart.Add(-5*time.Second), sessionStart.Add(-5*time.Second))
+
+	pCur := filepath.Join(relayCaps, "civ6relay-20261129-13-ROOM.pcap")
+	f, err := os.Create(pCur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(45 << 20); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	_ = os.Chtimes(pCur, sessionStart, sessionStart)
+
+	specs := discoverLocalLogSourcesForSession(sessionStart)
+	var caps []logsync.SourceSpec
+	for _, s := range specs {
+		if strings.HasPrefix(s.RelPath, "relay_captures/") {
+			caps = append(caps, s)
+		}
+	}
+	if len(caps) != 1 || caps[0].RelPath != "relay_captures/civ6relay-20261129-13-ROOM.pcap" || caps[0].MaxBytes != maxTotalPCAPCollectBytes {
+		t.Fatalf("expected active >30MiB capture kept capped without falling back to older capture, got %+v", caps)
+	}
+}

@@ -78,10 +78,11 @@ type clientApp struct {
 	exportBusy       bool
 	diag             diagState
 	netTest          netTestState
-	syncFixMod       syncFixModStatus
-	modPatches       []modPatchStatus
-	modPatchExpanded map[string]bool
-	modPatchNotice   string
+	syncFixMod        syncFixModStatus
+	modPatches        []modPatchStatus
+	modPatchExpanded  map[string]bool
+	modPatchNotice    string
+	hasAutoBuilderMod bool
 	openPathFn       func(string) error     // optional test override for openFolder
 	openURLFn        func(string) error     // optional test override for openURL
 	modsRootFn       func() (string, error) // optional test override for defaultCiv6ModsRoot
@@ -449,7 +450,34 @@ func (a *clientApp) openWorkshopURL(w *gui.Window) {
 	}
 }
 
+func (a *clientApp) readyModPatchCount() int {
+	ready := 0
+	for _, st := range a.modPatches {
+		if st.State == modPatchReady {
+			ready++
+		}
+	}
+	return ready
+}
+
 func (a *clientApp) launchCiv6(w *gui.Window) {
+	if a.closing {
+		return
+	}
+	if a.snap.CivRunning {
+		a.toast(w, gui.ToastInfo, "游戏已在运行", "检测到文明 VI 进程正在运行中")
+		return
+	}
+	if w != nil {
+		if ready := a.readyModPatchCount(); ready > 0 {
+			a.openLaunchModPatchDialog(w, ready)
+			return
+		}
+	}
+	a.launchCiv6Direct(w)
+}
+
+func (a *clientApp) launchCiv6Direct(w *gui.Window) {
 	if a.closing {
 		return
 	}
@@ -476,6 +504,79 @@ func (a *clientApp) launchCiv6(w *gui.Window) {
 		a.s.logInfo("已发送启动文明 VI 请求")
 	}
 	a.toast(w, gui.ToastSuccess, "正在启动文明 VI", "已唤起 Steam 启动游戏，请等待游戏窗口打开")
+}
+
+func (a *clientApp) openLaunchModPatchDialog(w *gui.Window, readyCount int) {
+	if w == nil || a.closing {
+		return
+	}
+	w.Dialog(gui.DialogCfg{
+		ID:         "launch-patch-dialog",
+		DialogType: gui.DialogCustom,
+		Title:      "联机前 Mod 补丁提醒",
+		Width:      460,
+		FocusID:    "launch-patch-and-run",
+		CustomView: func(vw *gui.Window) gui.View {
+			t := gui.CurrentTheme()
+			return gui.Column(gui.ContainerCfg{
+				Sizing:     gui.FillFit,
+				Padding:    gui.NoPadding,
+				SizeBorder: gui.NoBorder,
+				Spacing:    gui.SpacingMedium,
+				Content: []gui.View{
+					gui.Text(gui.TextCfg{
+						Text:      fmt.Sprintf("检测到 %d 个已订阅工坊 Mod 尚未应用/升级联机补丁。建议在游戏启动前先一键打补丁，避免联机中途报错或不同步。", readyCount),
+						TextStyle: t.TextStyleBody,
+						Mode:      gui.TextModeWrap,
+						Sizing:    gui.FillFit,
+					}),
+					gui.Row(gui.ContainerCfg{
+						Sizing:     gui.FillFit,
+						Padding:    gui.NoPadding,
+						SizeBorder: gui.NoBorder,
+						Spacing:    gui.SpacingSmall,
+						VAlign:     gui.VAlignMiddle,
+						Content: []gui.View{
+							gui.Row(gui.ContainerCfg{Sizing: gui.FillFit, Padding: gui.NoPadding, SizeBorder: gui.NoBorder}),
+							gui.Button(gui.ButtonCfg{
+								ID:      "launch-patch-cancel",
+								Label:   "取消",
+								Variant: gui.ButtonSecondary,
+								OnClick: func(ctx gui.EventCtx) {
+									ctx.Consume()
+									ctx.Window.DialogDismiss()
+								},
+							}),
+							gui.Button(gui.ButtonCfg{
+								ID:      "launch-patch-skip",
+								Label:   "直接启动",
+								Variant: gui.ButtonGhost,
+								OnClick: func(ctx gui.EventCtx) {
+									ctx.Consume()
+									ctx.Window.DialogDismiss()
+									gui.State[clientApp](ctx.Window).launchCiv6Direct(ctx.Window)
+								},
+							}),
+							gui.Button(gui.ButtonCfg{
+								ID:      "launch-patch-and-run",
+								Label:   "一键打补丁并启动",
+								Variant: gui.ButtonPrimary,
+								OnClick: func(ctx gui.EventCtx) {
+									ctx.Consume()
+									app := gui.State[clientApp](ctx.Window)
+									app.applyAllReadyModPatchesFromUI(ctx.Window)
+									ctx.Window.DialogDismiss()
+									if app.readyModPatchCount() == 0 {
+										app.launchCiv6Direct(ctx.Window)
+									}
+								},
+							}),
+						},
+					}),
+				},
+			})
+		},
+	})
 }
 
 func (a *clientApp) openPath(w *gui.Window, dir string) {
@@ -551,6 +652,7 @@ func (a *clientApp) refreshModPatches() {
 		out = append(out, inspectModPatch(spec, roots, backupRoot))
 	}
 	a.modPatches = out
+	_, a.hasAutoBuilderMod = findWorkshopModDir(roots, civ6SteamAppID, "3817668622")
 }
 
 func (a *clientApp) findModPatchStatus(workshopID string) (modPatchStatus, bool) {

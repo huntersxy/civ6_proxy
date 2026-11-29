@@ -14,11 +14,18 @@ import (
 	"time"
 )
 
+type modPatchReplace struct {
+	Old string
+	New string
+}
+
 type modPatchFileSpec struct {
-	RelPath           string
-	ExpectedOrigMD5   string
-	LegacyPatchedMD5s []string
-	PatchedContent    string
+	RelPath            string
+	ExpectedOrigMD5    string
+	LegacyPatchedMD5s  []string
+	PatchedContent     string
+	ExpectedPatchedMD5 string
+	Replacements       []modPatchReplace
 }
 
 type modPatchSpec struct {
@@ -90,12 +97,13 @@ func modPatchSpecs() []modPatchSpec {
 		{
 			WorkshopID:  "3536386676",
 			Name:        "士气与围城 (Morale and Siege)",
-			Description: "单位阵亡加减士气改用真实坐标（修复客户端重载后全局坐标归零 Bug），移除本地玩家分支并固定围城列表排序。",
+			Description: "单位阵亡加减士气改用真实坐标；围城计数改用格子持久化属性与确定性 OnGameTurnStarted 结算（移除 TurnEnd/LoadGameViewStateDone 非序列化列表），消除联机战时动态修饰器失步。",
 			Files: []modPatchFileSpec{
 				{
-					RelPath:         "APMS_GP.lua",
-					ExpectedOrigMD5: "24687c778a7c1d5a291b8bd7e9dd6e06",
-					PatchedContent:  patchedAPMSGPLua,
+					RelPath:           "APMS_GP.lua",
+					ExpectedOrigMD5:   "24687c778a7c1d5a291b8bd7e9dd6e06",
+					LegacyPatchedMD5s: []string{"29ee8a9b2c2f99be1d1090ebea54ec3b"},
+					PatchedContent:    patchedAPMSGPLua,
 				},
 			},
 		},
@@ -113,7 +121,7 @@ func modPatchSpecs() []modPatchSpec {
 				{
 					RelPath:           "AWASE_MOD_0227_Gameplay.lua",
 					ExpectedOrigMD5:   "36f375178afec06b9ff762be8afb9c35",
-					LegacyPatchedMD5s: []string{"40c6ad9395ae991fa3929ec919f6ec53"},
+					LegacyPatchedMD5s: []string{"40c6ad9395ae991fa3929ec919f6ec53", "ff3927544d54ff2a3f1a8834322351f1"},
 					PatchedContent:    patchedAwaseGameplay0227Lua,
 				},
 			},
@@ -182,12 +190,18 @@ func modPatchSpecs() []modPatchSpec {
 		{
 			WorkshopID:  "2428969051",
 			Name:        "详细地图钉 (Detailed Map Tacks)",
-			Description: "为 DMT_MapPinSubjects 增加按原字符串命中反序列化缓存（大幅减少全图刷新反复 deserialize），并配合规划器支持批处理延迟广播，消除多端同时掉帧。",
+			Description: "为 DMT_MapPinSubjects 增加反序列化缓存支持规划器批处理广播，并修复放置/在建奇观附近区域钉时 GameInfo.Buildings 索引空值崩溃。",
 			Files: []modPatchFileSpec{
 				{
 					RelPath:         "ui/dmt_mappinsubjectmanager.lua",
 					ExpectedOrigMD5: "cdba854523f04080a41554f6db5564d6",
 					PatchedContent:  patchedDMTSubjectManagerLua,
+				},
+				{
+					RelPath:            "ui/dmt_yieldcalculator.lua",
+					ExpectedOrigMD5:    "a7201980e1ecc1fb32e3bd56a8836556",
+					ExpectedPatchedMD5: "7d5d78a0a8b851b8006cffa8a5beacff",
+					Replacements:       patchedDMTYieldCalculatorReplacements,
 				},
 			},
 		},
@@ -234,9 +248,13 @@ func inspectModPatch(spec modPatchSpec, libraryRoots []string, backupRoot string
 	allSafeToApply := true
 	allPatched := true
 	anyLegacy := false
+	anyPatched := false
 	st.Files = make([]modPatchFileState, 0, len(spec.Files))
 	for _, f := range spec.Files {
-		patchedMD5 := md5Hex([]byte(f.PatchedContent))
+		patchedMD5 := strings.ToLower(f.ExpectedPatchedMD5)
+		if len(f.Replacements) == 0 {
+			patchedMD5 = md5Hex([]byte(f.PatchedContent))
+		}
 		fs := modPatchFileState{
 			RelPath:         f.RelPath,
 			ExpectedOrigMD5: strings.ToLower(f.ExpectedOrigMD5),
@@ -260,7 +278,9 @@ func inspectModPatch(spec modPatchSpec, libraryRoots []string, backupRoot string
 					break
 				}
 			}
-			if !fs.MatchesPatched {
+			if fs.MatchesPatched {
+				anyPatched = true
+			} else {
 				allPatched = false
 			}
 			if !fs.MatchesOriginal && !fs.MatchesPatched && !fs.MatchesLegacyPatch {
@@ -277,7 +297,7 @@ func inspectModPatch(spec modPatchSpec, libraryRoots []string, backupRoot string
 		st.State = modPatchApplied
 	case allSafeToApply:
 		st.State = modPatchReady
-		st.NeedsUpgrade = anyLegacy
+		st.NeedsUpgrade = anyLegacy || (st.HasBackup && anyPatched)
 	default:
 		st.State = modPatchMismatch
 	}
@@ -311,28 +331,61 @@ func applyModPatch(spec modPatchSpec, libraryRoots []string, backupRoot string, 
 
 	for _, f := range spec.Files {
 		targetPath := filepath.Join(st.WorkshopDir, filepath.FromSlash(f.RelPath))
-		if err := os.WriteFile(targetPath, []byte(f.PatchedContent), 0o644); err != nil {
+		var outBytes []byte
+		if len(f.Replacements) > 0 {
+			curRaw, err := os.ReadFile(targetPath)
+			if err != nil {
+				return inspectModPatch(spec, libraryRoots, backupRoot), fmt.Errorf("读取 %s 失败: %w", f.RelPath, err)
+			}
+			if f.ExpectedPatchedMD5 != "" && strings.EqualFold(md5Hex(curRaw), f.ExpectedPatchedMD5) {
+				continue
+			}
+			replaced, err := applyModPatchReplacements(curRaw, f.Replacements)
+			if err != nil {
+				return inspectModPatch(spec, libraryRoots, backupRoot), fmt.Errorf("应用 %s 补丁失败: %w", f.RelPath, err)
+			}
+			if !force && f.ExpectedPatchedMD5 != "" && !strings.EqualFold(md5Hex(replaced), f.ExpectedPatchedMD5) {
+				return inspectModPatch(spec, libraryRoots, backupRoot), fmt.Errorf("%s 补丁结果校验不一致", f.RelPath)
+			}
+			outBytes = replaced
+		} else {
+			outBytes = []byte(f.PatchedContent)
+		}
+		if err := os.WriteFile(targetPath, outBytes, 0o644); err != nil {
 			return inspectModPatch(spec, libraryRoots, backupRoot), fmt.Errorf("写入 %s 失败（若文明 VI 正在运行请先退出游戏）: %w", f.RelPath, err)
 		}
 	}
 	return inspectModPatch(spec, libraryRoots, backupRoot), nil
 }
 
+func applyModPatchReplacements(raw []byte, reps []modPatchReplace) ([]byte, error) {
+	text := string(raw)
+	for idx, rep := range reps {
+		if !strings.Contains(text, rep.Old) {
+			return nil, fmt.Errorf("未匹配到替换片段 #%d", idx+1)
+		}
+		text = strings.Replace(text, rep.Old, rep.New, 1)
+	}
+	return []byte(text), nil
+}
+
 func ensureModPatchBackup(st modPatchStatus, backupRoot string) error {
 	dir := filepath.Join(backupRoot, st.Spec.WorkshopID)
 	manifestPath := filepath.Join(dir, "manifest.json")
+	mf := modPatchBackupManifest{
+		WorkshopID: st.Spec.WorkshopID,
+		ModName:    st.Spec.Name,
+		CreatedAt:  time.Now().Format("2006-01-02 15:04:05"),
+		OrigMD5:    make(map[string]string, len(st.Spec.Files)),
+	}
 	if raw, err := os.ReadFile(manifestPath); err == nil {
-		var mf modPatchBackupManifest
-		if json.Unmarshal(raw, &mf) == nil && len(mf.OrigMD5) == len(st.Spec.Files) {
-			allBacked := true
-			for _, f := range st.Spec.Files {
-				if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f.RelPath))); err != nil {
-					allBacked = false
-					break
-				}
+		var existing modPatchBackupManifest
+		if json.Unmarshal(raw, &existing) == nil && existing.OrigMD5 != nil {
+			if existing.CreatedAt != "" {
+				mf.CreatedAt = existing.CreatedAt
 			}
-			if allBacked {
-				return nil
+			for k, v := range existing.OrigMD5 {
+				mf.OrigMD5[k] = v
 			}
 		}
 	}
@@ -340,19 +393,19 @@ func ensureModPatchBackup(st modPatchStatus, backupRoot string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	mf := modPatchBackupManifest{
-		WorkshopID: st.Spec.WorkshopID,
-		ModName:    st.Spec.Name,
-		CreatedAt:  time.Now().Format("2006-01-02 15:04:05"),
-		OrigMD5:    make(map[string]string, len(st.Spec.Files)),
-	}
+	needSaveManifest := false
 	for _, f := range st.Spec.Files {
+		dst := filepath.Join(dir, filepath.FromSlash(f.RelPath))
+		if _, hasMD5 := mf.OrigMD5[f.RelPath]; hasMD5 {
+			if _, err := os.Stat(dst); err == nil {
+				continue
+			}
+		}
 		src := filepath.Join(st.WorkshopDir, filepath.FromSlash(f.RelPath))
 		raw, err := os.ReadFile(src)
 		if err != nil {
 			return err
 		}
-		dst := filepath.Join(dir, filepath.FromSlash(f.RelPath))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}
@@ -360,6 +413,12 @@ func ensureModPatchBackup(st modPatchStatus, backupRoot string) error {
 			return err
 		}
 		mf.OrigMD5[f.RelPath] = md5Hex(raw)
+		needSaveManifest = true
+	}
+	if !needSaveManifest {
+		if _, err := os.Stat(manifestPath); err == nil {
+			return nil
+		}
 	}
 	metaBytes, err := json.MarshalIndent(mf, "", "  ")
 	if err != nil {
@@ -566,10 +625,7 @@ const patchedRuivoGPAutoDeploymentLua = "--城市生产单位时，自动分配�
 	"end\r\n" +
 	"Events.UnitCommandStarted.Add(OnUnitCommandStarted_UpgradeDebug)\r\n"
 
-const patchedAPMSGPLua = "-- Civ6Relay MP Hotfix: deterministic unit location, nil-guards, and sorted siege list.\r\n" +
-	"local Sieging_City_List = {}\r\n" +
-	"local Sieged_City_List = {}\r\n" +
-	"\r\n" +
+const patchedAPMSGPLua = "-- Civ6Relay MP Hotfix v2: deterministic plot-property siege state & OnGameTurnStarted tick.\r\n" +
 	"local APMS_Lite_Mode = 0\r\n" +
 	"local APMS_Switch = 1\r\n" +
 	"\r\n" +
@@ -578,8 +634,14 @@ const patchedAPMSGPLua = "-- Civ6Relay MP Hotfix: deterministic unit location, n
 	"local Turn_Multiple_For_Ajust_Morale = 2\r\n" +
 	"local Max_Morale = 10\r\n" +
 	"\r\n" +
+	"local function APMS_SortedAlivePlayers()\r\n" +
+	"    local players = Game.GetPlayers{Alive = true} or {}\r\n" +
+	"    table.sort(players, function(a, b) return a:GetID() < b:GetID() end)\r\n" +
+	"    return players\r\n" +
+	"end\r\n" +
+	"\r\n" +
 	"local function APMS_AnyHumanAtWar()\r\n" +
-	"    local players = Game.GetPlayers{Alive = true}\r\n" +
+	"    local players = APMS_SortedAlivePlayers()\r\n" +
 	"    for _, p1 in ipairs(players) do\r\n" +
 	"        if p1:IsHuman() then\r\n" +
 	"            for _, p2 in ipairs(players) do\r\n" +
@@ -603,8 +665,7 @@ const patchedAPMSGPLua = "-- Civ6Relay MP Hotfix: deterministic unit location, n
 	"        APMS_Switch = 1\r\n" +
 	"    else\r\n" +
 	"        APMS_Switch = 0\r\n" +
-	"        local players = Game.GetPlayers{Alive = true}\r\n" +
-	"        for _, player in ipairs(players) do\r\n" +
+	"        for _, player in ipairs(APMS_SortedAlivePlayers()) do\r\n" +
 	"            for _, pUnit in player:GetUnits():Members() do\r\n" +
 	"                APMS_PropertySet(pUnit:GetOwner(), pUnit:GetID(), 0)\r\n" +
 	"            end\r\n" +
@@ -628,24 +689,51 @@ const patchedAPMSGPLua = "-- Civ6Relay MP Hotfix: deterministic unit location, n
 	"        for _, iUnit in ipairs(pUnits) do\r\n" +
 	"            local iPlayerId = iUnit:GetOwner()\r\n" +
 	"            if iPlayerId == killedPlayerID then\r\n" +
-	"                local Former_Pro = iUnit:GetProperty('PRO_APMS') or 0\r\n" +
+	"                local rawPro = iUnit:GetProperty('PRO_APMS')\r\n" +
+	"                local Former_Pro = tonumber(rawPro) or 0\r\n" +
 	"                APMS_PropertySet(iPlayerId, iUnit:GetID(), Former_Pro - Gain_Morale_From_Unit_Killed)\r\n" +
 	"            elseif iPlayerId == playerID then\r\n" +
-	"                local Former_Pro = iUnit:GetProperty('PRO_APMS') or 0\r\n" +
+	"                local rawPro = iUnit:GetProperty('PRO_APMS')\r\n" +
+	"                local Former_Pro = tonumber(rawPro) or 0\r\n" +
 	"                APMS_PropertySet(iPlayerId, iUnit:GetID(), Former_Pro + Gain_Morale_From_Unit_Killed)\r\n" +
 	"            end\r\n" +
 	"        end\r\n" +
 	"    end\r\n" +
 	"end\r\n" +
 	"\r\n" +
-	"function APMS_GP_OnGameTurnStarted(playerID)\r\n" +
+	"local function APMS_TickSiegeProperties()\r\n" +
+	"    for _, player in ipairs(APMS_SortedAlivePlayers()) do\r\n" +
+	"        local cities = {}\r\n" +
+	"        for _, pCity in player:GetCities():Members() do\r\n" +
+	"            table.insert(cities, pCity)\r\n" +
+	"        end\r\n" +
+	"        table.sort(cities, function(a, b) return a:GetID() < b:GetID() end)\r\n" +
+	"        for _, pCity in ipairs(cities) do\r\n" +
+	"            local cx, cy = pCity:GetX(), pCity:GetY()\r\n" +
+	"            local pPlot = Map.GetPlot(cx, cy)\r\n" +
+	"            if pPlot ~= nil then\r\n" +
+	"                local rawBesieging = pPlot:GetProperty('PRO_APMS_BESIEGING')\r\n" +
+	"                local rawCityVal = pPlot:GetProperty('PRO_APMS_CITY')\r\n" +
+	"                local formerVal = tonumber(rawCityVal) or 0\r\n" +
+	"                if (tonumber(rawBesieging) or 0) == 1 then\r\n" +
+	"                    APMS_SIEGE_PropertySet(cx, cy, formerVal + 1)\r\n" +
+	"                elseif formerVal > 0 then\r\n" +
+	"                    APMS_SIEGE_PropertySet(cx, cy, 0)\r\n" +
+	"                end\r\n" +
+	"            end\r\n" +
+	"        end\r\n" +
+	"    end\r\n" +
+	"end\r\n" +
+	"\r\n" +
+	"function APMS_GP_OnGameTurnStarted(turn)\r\n" +
+	"    APMS_TickSiegeProperties()\r\n" +
 	"    if APMS_Switch ~= 1 then return end\r\n" +
-	"    local currentTurn = Game.GetCurrentGameTurn()\r\n" +
+	"    local currentTurn = Game.GetCurrentGameTurn() or turn or 0\r\n" +
 	"    if currentTurn % Turn_Multiple_For_Ajust_Morale == 1 then\r\n" +
-	"        local players = Game.GetPlayers{Alive = true}\r\n" +
-	"        for _, player in ipairs(players) do\r\n" +
+	"        for _, player in ipairs(APMS_SortedAlivePlayers()) do\r\n" +
 	"            for _, pUnit in player:GetUnits():Members() do\r\n" +
-	"                local Former_Pro = pUnit:GetProperty('PRO_APMS') or 0\r\n" +
+	"                local rawPro = pUnit:GetProperty('PRO_APMS')\r\n" +
+	"                local Former_Pro = tonumber(rawPro) or 0\r\n" +
 	"                if Former_Pro > 0 then\r\n" +
 	"                    APMS_PropertySet(pUnit:GetOwner(), pUnit:GetID(), Former_Pro - 1)\r\n" +
 	"                elseif Former_Pro < 0 then\r\n" +
@@ -668,100 +756,37 @@ const patchedAPMSGPLua = "-- Civ6Relay MP Hotfix: deterministic unit location, n
 	"        if info ~= nil then\r\n" +
 	"            local pUnit = UnitManager.GetUnit(info.player, info.id)\r\n" +
 	"            if pUnit ~= nil then\r\n" +
-	"                APMS_PropertySet(info.player, info.id, (pUnit:GetProperty('PRO_APMS') or 0) + Gain_Morale_From_Advantage_Attack)\r\n" +
+	"                local rawPro = pUnit:GetProperty('PRO_APMS')\r\n" +
+	"                local Former_Pro = tonumber(rawPro) or 0\r\n" +
+	"                APMS_PropertySet(info.player, info.id, Former_Pro + Gain_Morale_From_Advantage_Attack)\r\n" +
 	"            end\r\n" +
 	"        end\r\n" +
 	"    end\r\n" +
-	"end\r\n" +
-	"\r\n" +
-	"local function APMS_SortCityList(list)\r\n" +
-	"    table.sort(list, function(a, b)\r\n" +
-	"        if a[1] ~= b[1] then return a[1] < b[1] end\r\n" +
-	"        return a[2] < b[2]\r\n" +
-	"    end)\r\n" +
 	"end\r\n" +
 	"\r\n" +
 	"function APMS_GP_OnCitySiegeStatusChanged(playerID, cityID, bIsBesieged)\r\n" +
 	"    local pCity = CityManager.GetCity(playerID, cityID)\r\n" +
 	"    if pCity == nil then return end\r\n" +
-	"    local pPlot = Map.GetPlot(pCity:GetX(), pCity:GetY())\r\n" +
+	"    local cx, cy = pCity:GetX(), pCity:GetY()\r\n" +
+	"    local pPlot = Map.GetPlot(cx, cy)\r\n" +
 	"    if pPlot == nil then return end\r\n" +
-	"    local Former_Pro_City = pPlot:GetProperty('PRO_APMS_CITY') or 0\r\n" +
-	"\r\n" +
-	"    for i = #Sieging_City_List, 1, -1 do\r\n" +
-	"        local v = Sieging_City_List[i]\r\n" +
-	"        if v[1] == playerID and v[2] == cityID then\r\n" +
-	"            table.remove(Sieging_City_List, i)\r\n" +
-	"        end\r\n" +
-	"    end\r\n" +
 	"    if bIsBesieged == true then\r\n" +
-	"        if Former_Pro_City < 1 then\r\n" +
-	"            APMS_SIEGE_PropertySet(pCity:GetX(), pCity:GetY(), 1)\r\n" +
+	"        pPlot:SetProperty('PRO_APMS_BESIEGING', 1)\r\n" +
+	"        local rawCityVal = pPlot:GetProperty('PRO_APMS_CITY')\r\n" +
+	"        if (tonumber(rawCityVal) or 0) < 1 then\r\n" +
+	"            APMS_SIEGE_PropertySet(cx, cy, 1)\r\n" +
 	"        end\r\n" +
-	"        table.insert(Sieging_City_List, { playerID, cityID })\r\n" +
-	"        APMS_SortCityList(Sieging_City_List)\r\n" +
+	"    else\r\n" +
+	"        pPlot:SetProperty('PRO_APMS_BESIEGING', 0)\r\n" +
 	"    end\r\n" +
-	"end\r\n" +
-	"\r\n" +
-	"function APMS_GP_OnTurnEnd()\r\n" +
-	"    local Sieging_Index = {}\r\n" +
-	"    APMS_SortCityList(Sieging_City_List)\r\n" +
-	"\r\n" +
-	"    for _, v in ipairs(Sieging_City_List) do\r\n" +
-	"        local playerID = v[1]\r\n" +
-	"        local cityID = v[2]\r\n" +
-	"        Sieging_Index[playerID .. \":\" .. cityID] = true\r\n" +
-	"        local pCity = CityManager.GetCity(playerID, cityID)\r\n" +
-	"        if pCity ~= nil then\r\n" +
-	"            local pPlot = Map.GetPlot(pCity:GetX(), pCity:GetY())\r\n" +
-	"            if pPlot ~= nil then\r\n" +
-	"                local Former_Pro_City = pPlot:GetProperty('PRO_APMS_CITY') or 0\r\n" +
-	"                APMS_SIEGE_PropertySet(pCity:GetX(), pCity:GetY(), Former_Pro_City + 1)\r\n" +
-	"            end\r\n" +
-	"        end\r\n" +
-	"    end\r\n" +
-	"\r\n" +
-	"    APMS_SortCityList(Sieged_City_List)\r\n" +
-	"    for i = #Sieged_City_List, 1, -1 do\r\n" +
-	"        local v = Sieged_City_List[i]\r\n" +
-	"        local playerID = v[1]\r\n" +
-	"        local cityID = v[2]\r\n" +
-	"        if not Sieging_Index[playerID .. \":\" .. cityID] then\r\n" +
-	"            local pCity = CityManager.GetCity(playerID, cityID)\r\n" +
-	"            if pCity ~= nil then\r\n" +
-	"                APMS_SIEGE_PropertySet(pCity:GetX(), pCity:GetY(), 0)\r\n" +
-	"            end\r\n" +
-	"        end\r\n" +
-	"    end\r\n" +
-	"\r\n" +
-	"    Sieged_City_List = {}\r\n" +
-	"    for _, v in ipairs(Sieging_City_List) do\r\n" +
-	"        table.insert(Sieged_City_List, v)\r\n" +
-	"    end\r\n" +
-	"end\r\n" +
-	"\r\n" +
-	"function APMS_GP_Initialize_SIEGE()\r\n" +
-	"    Sieging_City_List = {}\r\n" +
-	"    Sieged_City_List = {}\r\n" +
-	"    local players = Game.GetPlayers{Alive = true}\r\n" +
-	"    for _, player in ipairs(players) do\r\n" +
-	"        for _, pCity in player:GetCities():Members() do\r\n" +
-	"            local pPlot = Map.GetPlot(pCity:GetX(), pCity:GetY())\r\n" +
-	"            if pPlot ~= nil then\r\n" +
-	"                local Former_Pro_City = pPlot:GetProperty('PRO_APMS_CITY') or 0\r\n" +
-	"                if Former_Pro_City > 0 then\r\n" +
-	"                    table.insert(Sieging_City_List, { pCity:GetOwner(), pCity:GetID() })\r\n" +
-	"                    table.insert(Sieged_City_List, { pCity:GetOwner(), pCity:GetID() })\r\n" +
-	"                end\r\n" +
-	"            end\r\n" +
-	"        end\r\n" +
-	"    end\r\n" +
-	"    APMS_SortCityList(Sieging_City_List)\r\n" +
-	"    APMS_SortCityList(Sieged_City_List)\r\n" +
 	"end\r\n" +
 	"\r\n" +
 	"function APMS_PropertySet(PlayerID, UnitID, Value)\r\n" +
-	"    if Value > Max_Morale or Value < -Max_Morale then return end\r\n" +
+	"    if Value > Max_Morale then\r\n" +
+	"        Value = Max_Morale\r\n" +
+	"    elseif Value < -Max_Morale then\r\n" +
+	"        Value = -Max_Morale\r\n" +
+	"    end\r\n" +
 	"    local pUnit = UnitManager.GetUnit(PlayerID, UnitID)\r\n" +
 	"    if pUnit ~= nil then\r\n" +
 	"        pUnit:SetProperty('PRO_APMS', Value)\r\n" +
@@ -797,8 +822,6 @@ const patchedAPMSGPLua = "-- Civ6Relay MP Hotfix: deterministic unit location, n
 	"    GameEvents.OnGameTurnStarted.Add(APMS_GP_OnGameTurnStarted)\r\n" +
 	"    Events.Combat.Add(APMS_GP_OnCombat)\r\n" +
 	"    Events.CitySiegeStatusChanged.Add(APMS_GP_OnCitySiegeStatusChanged)\r\n" +
-	"    Events.TurnEnd.Add(APMS_GP_OnTurnEnd)\r\n" +
-	"    Events.LoadGameViewStateDone.Add(APMS_GP_Initialize_SIEGE)\r\n" +
 	"end\r\n" +
 	"\r\n" +
 	"Initialize()\r\n"
@@ -845,7 +868,7 @@ const patchedAwaseUI0227Lua = "-- AWASE_MOD_0227_UI (Civ6Relay MP Hotfix v2)\r\n
 	"\r\n" +
 	"Events.LoadGameViewStateDone.Add(OnGameLoadComplete)\r\n"
 
-const patchedAwaseGameplay0227Lua = "-- AWASE_MOD_0227_Gameplay (Civ6Relay MP Hotfix v2)\r\n" +
+const patchedAwaseGameplay0227Lua = "-- AWASE_MOD_0227_Gameplay (Civ6Relay MP Hotfix v3)\r\n" +
 	"local RESOURCE_NAME = \"RESOURCE_AWASE_MOD_0227_POINTS\"\r\n" +
 	"local PROPERTY_KEY = \"AWASE_MOD_0227_LAST_PROGRESS\"\r\n" +
 	"local INTEREST_TURN_KEY = \"AWASE_MOD_0227_LAST_INTEREST_TURN\"\r\n" +
@@ -858,14 +881,17 @@ const patchedAwaseGameplay0227Lua = "-- AWASE_MOD_0227_Gameplay (Civ6Relay MP Ho
 	"    local pCity = CityManager.GetCity(playerID, cityID)\r\n" +
 	"    if not pCity or not pPlayer then return end\r\n" +
 	"\r\n" +
-	"    local progressInt = math.floor(tonumber(newProgress) or 0)\r\n" +
-	"    local lastProgress = math.floor(tonumber(pCity:GetProperty(PROPERTY_KEY)) or 0)\r\n" +
+	"    local rawNew = newProgress\r\n" +
+	"    local rawLast = pCity:GetProperty(PROPERTY_KEY)\r\n" +
+	"    local progressInt = math.floor(tonumber(rawNew) or 0)\r\n" +
+	"    local lastProgress = math.floor(tonumber(rawLast) or 0)\r\n" +
 	"    local amount = progressInt - lastProgress\r\n" +
 	"    if amount > 0 then\r\n" +
 	"        local resDef = GameInfo.Resources[RESOURCE_NAME]\r\n" +
 	"        if not resDef then return end\r\n" +
 	"        local resIdx = resDef.Index\r\n" +
-	"        local currentAmount = math.floor(pPlayer:GetResources():GetResourceAmount(resIdx) or 0)\r\n" +
+	"        local rawCur = pPlayer:GetResources():GetResourceAmount(resIdx)\r\n" +
+	"        local currentAmount = math.floor(tonumber(rawCur) or 0)\r\n" +
 	"        if currentAmount + amount > POINTS_MAX then\r\n" +
 	"            amount = math.max(0, POINTS_MAX - currentAmount)\r\n" +
 	"        end\r\n" +
@@ -888,7 +914,8 @@ const patchedAwaseGameplay0227Lua = "-- AWASE_MOD_0227_Gameplay (Civ6Relay MP Ho
 	"    if args == nil or args.CityID == nil or args.Cost == nil then return end\r\n" +
 	"    local pCity = CityManager.GetCity(playerID, args.CityID)\r\n" +
 	"    if not pCity then return end\r\n" +
-	"    local costInt = math.floor(tonumber(args.Cost) or 0)\r\n" +
+	"    local rawCost = args.Cost\r\n" +
+	"    local costInt = math.floor(tonumber(rawCost) or 0)\r\n" +
 	"    if costInt <= 0 then return end\r\n" +
 	"    pCity:GetBuildQueue():AddProgress(costInt)\r\n" +
 	"    ReportingEvents.SendLuaEvent(\"AM0227_ProgressAdded\", {\r\n" +
@@ -903,7 +930,8 @@ const patchedAwaseGameplay0227Lua = "-- AWASE_MOD_0227_Gameplay (Civ6Relay MP Ho
 	"    if not pPlayer then return end\r\n" +
 	"    local resDef = GameInfo.Resources[RESOURCE_NAME]\r\n" +
 	"    if not resDef then return end\r\n" +
-	"    local deductInt = math.floor(tonumber(args.Amount) or 0)\r\n" +
+	"    local rawAmt = args.Amount\r\n" +
+	"    local deductInt = math.floor(tonumber(rawAmt) or 0)\r\n" +
 	"    if deductInt <= 0 then return end\r\n" +
 	"    pPlayer:GetResources():ChangeResourceAmount(resDef.Index, -deductInt)\r\n" +
 	"end)\r\n" +
@@ -913,7 +941,8 @@ const patchedAwaseGameplay0227Lua = "-- AWASE_MOD_0227_Gameplay (Civ6Relay MP Ho
 	"    if not pPlayer or not pPlayer:IsAlive() or not pPlayer:IsHuman() then return end\r\n" +
 	"\r\n" +
 	"    local currentTurn = Game.GetCurrentGameTurn() or 0\r\n" +
-	"    if (pPlayer:GetProperty(INTEREST_TURN_KEY) or -1) == currentTurn then return end\r\n" +
+	"    local rawTurn = pPlayer:GetProperty(INTEREST_TURN_KEY)\r\n" +
+	"    if (tonumber(rawTurn) or -1) == currentTurn then return end\r\n" +
 	"    pPlayer:SetProperty(INTEREST_TURN_KEY, currentTurn)\r\n" +
 	"\r\n" +
 	"    local playerCulture = pPlayer:GetCulture()\r\n" +
@@ -924,7 +953,8 @@ const patchedAwaseGameplay0227Lua = "-- AWASE_MOD_0227_Gameplay (Civ6Relay MP Ho
 	"    local resDef = GameInfo.Resources[RESOURCE_NAME]\r\n" +
 	"    if not resDef then return end\r\n" +
 	"    local resIdx = resDef.Index\r\n" +
-	"    local currentAmount = math.floor(pPlayer:GetResources():GetResourceAmount(resIdx) or 0)\r\n" +
+	"    local rawCur = pPlayer:GetResources():GetResourceAmount(resIdx)\r\n" +
+	"    local currentAmount = math.floor(tonumber(rawCur) or 0)\r\n" +
 	"    if currentAmount > 0 then\r\n" +
 	"        local delta = math.floor(currentAmount / 20)\r\n" +
 	"        if currentAmount + delta > POINTS_MAX then\r\n" +
@@ -1556,3 +1586,76 @@ const patchedDMTSubjectManagerLua = "-- Civ6Relay MP Perf Hotfix: raw-string mem
 	"\r\n" +
 	"    return recurse(table1, table2);\r\n" +
 	"end\r\n"
+
+var patchedDMTYieldCalculatorReplacements = []modPatchReplace{
+	{
+		Old: "    -- Already has wonder?\r\n" +
+			"    if features[AdjacencyBonusTypes.ADJACENCY_WONDER] ~= nil then\r\n" +
+			"        -- Check if the plot has a wonder.\r\n" +
+			"        canPlace = false;\r\n" +
+			"        table.insert(reasons, GetCannotPlaceReasonString(GameInfo.Buildings[features[AdjacencyBonusTypes.ADJACENCY_WONDER]].Name));\r\n" +
+			"    end\r\n" +
+			"    -- Already has district?\r\n" +
+			"    if features[AdjacencyBonusTypes.ADJACENCY_DISTRICT] and features[AdjacencyBonusTypes.ADJACENCY_DISTRICT] ~= pinSubject.Key then\r\n" +
+			"        -- Check if the plot has a district that is different from the pin.\r\n" +
+			"        canPlace = false;\r\n" +
+			"        table.insert(reasons, GetCannotPlaceReasonString(GameInfo.Districts[features[AdjacencyBonusTypes.ADJACENCY_DISTRICT]].Name));\r\n" +
+			"    end\r\n" +
+			"    -- Cannot harvest resource?\r\n" +
+			"    if not CanHarvestResource(features[AdjacencyBonusTypes.ADJACENCY_RESOURCE]) and not IsCityCenter(pinSubject.Key) then\r\n" +
+			"        -- Check if the plot has a resource that cannot be harvested. City center can be placed on not harvestable resources.\r\n" +
+			"        canPlace = false;\r\n" +
+			"        table.insert(reasons, GetCannotPlaceReasonString(GameInfo.Resources[features[AdjacencyBonusTypes.ADJACENCY_RESOURCE]].Name));\r\n" +
+			"    end",
+		New: "    -- Already has wonder?\r\n" +
+			"    local adjWonder = features[AdjacencyBonusTypes.ADJACENCY_WONDER];\r\n" +
+			"    if adjWonder ~= nil then\r\n" +
+			"        -- Check if the plot has a wonder (may be BUILDING_* or DISTRICT_WONDER).\r\n" +
+			"        canPlace = false;\r\n" +
+			"        local wonderInfo = GameInfo.Buildings[adjWonder] or GameInfo.Districts[adjWonder];\r\n" +
+			"        if wonderInfo and wonderInfo.Name then\r\n" +
+			"            table.insert(reasons, GetCannotPlaceReasonString(wonderInfo.Name));\r\n" +
+			"        end\r\n" +
+			"    end\r\n" +
+			"    -- Already has district?\r\n" +
+			"    local adjDistrict = features[AdjacencyBonusTypes.ADJACENCY_DISTRICT];\r\n" +
+			"    if adjDistrict and adjDistrict ~= pinSubject.Key then\r\n" +
+			"        -- Check if the plot has a district that is different from the pin.\r\n" +
+			"        canPlace = false;\r\n" +
+			"        local adjDistrictInfo = GameInfo.Districts[adjDistrict];\r\n" +
+			"        if adjDistrictInfo and adjDistrictInfo.Name then\r\n" +
+			"            table.insert(reasons, GetCannotPlaceReasonString(adjDistrictInfo.Name));\r\n" +
+			"        end\r\n" +
+			"    end\r\n" +
+			"    -- Cannot harvest resource?\r\n" +
+			"    local adjResource = features[AdjacencyBonusTypes.ADJACENCY_RESOURCE];\r\n" +
+			"    if not CanHarvestResource(adjResource) and not IsCityCenter(pinSubject.Key) then\r\n" +
+			"        -- Check if the plot has a resource that cannot be harvested. City center can be placed on not harvestable resources.\r\n" +
+			"        canPlace = false;\r\n" +
+			"        local adjResourceInfo = adjResource and GameInfo.Resources[adjResource];\r\n" +
+			"        if adjResourceInfo and adjResourceInfo.Name then\r\n" +
+			"            table.insert(reasons, GetCannotPlaceReasonString(adjResourceInfo.Name));\r\n" +
+			"        end\r\n" +
+			"    end",
+	},
+	{
+		Old: "    if features[AdjacencyBonusTypes.ADJACENCY_WONDER] and features[AdjacencyBonusTypes.ADJACENCY_WONDER] ~= pinSubject.Key then\r\n" +
+			"        -- Check if the plot has a wonder that is different from the pin.\r\n" +
+			"        if features[AdjacencyBonusTypes.ADJACENCY_WONDER] ~= \"DISTRICT_WONDER\" and pinSubject.Key ~= \"DISTRICT_WONDER\" then\r\n" +
+			"            canPlace = false;\r\n" +
+			"            table.insert(reasons, GetCannotPlaceReasonString(GameInfo.Buildings[features[AdjacencyBonusTypes.ADJACENCY_WONDER]].Name));\r\n" +
+			"        end\r\n" +
+			"    end",
+		New: "    local adjWonderW = features[AdjacencyBonusTypes.ADJACENCY_WONDER];\r\n" +
+			"    if adjWonderW and adjWonderW ~= pinSubject.Key then\r\n" +
+			"        -- Check if the plot has a wonder that is different from the pin.\r\n" +
+			"        if adjWonderW ~= \"DISTRICT_WONDER\" and pinSubject.Key ~= \"DISTRICT_WONDER\" then\r\n" +
+			"            canPlace = false;\r\n" +
+			"            local wonderInfoW = GameInfo.Buildings[adjWonderW] or GameInfo.Districts[adjWonderW];\r\n" +
+			"            if wonderInfoW and wonderInfoW.Name then\r\n" +
+			"                table.insert(reasons, GetCannotPlaceReasonString(wonderInfoW.Name));\r\n" +
+			"            end\r\n" +
+			"        end\r\n" +
+			"    end",
+	},
+}

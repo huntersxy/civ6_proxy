@@ -155,7 +155,31 @@ func (a *clientApp) modPatchView(w *gui.Window) gui.View {
 	}
 	headerCard := cardView("modpatch-header-card", gui.FillFit, headerItems...)
 
-	cards := make([]gui.View, 0, len(a.modPatches))
+	cards := make([]gui.View, 0, len(a.modPatches)+1)
+	if a.hasAutoBuilderMod {
+		cards = append(cards, subtlePanelView("modpatch-autobuilder-advisory", gui.FillFit,
+			gui.Row(gui.ContainerCfg{
+				Sizing:     gui.FillFit,
+				Padding:    gui.NoPadding,
+				SizeBorder: gui.NoBorder,
+				Spacing:    gui.SpacingSmall,
+				VAlign:     gui.VAlignMiddle,
+				Content: []gui.View{
+					gui.Badge(gui.BadgeCfg{Label: "联机注意", Variant: gui.BadgeWarning}),
+					gui.Text(gui.TextCfg{
+						Text:      "工人自动改良 (AutoBuilder · Workshop 3817668622)",
+						TextStyle: t.TextStyleLabel,
+						Sizing:    gui.FillFit,
+					}),
+				},
+			}),
+			gui.Text(gui.TextCfg{
+				Text:      "检测到该 Mod 本地界面会直接写入 Game:SetProperty(\"AutoBuilderSettings\")。多人联机中途修改其设置面板会立即引发 Game::Instance 失步；请在单机或开局前统一调好配置，联机过程中避免修改开关。",
+				TextStyle: t.TextStyleSecondary,
+				Mode:      gui.TextModeWrap,
+			}),
+		))
+	}
 	for _, st := range a.modPatches {
 		cards = append(cards, a.modPatchCardView(w, st))
 	}
