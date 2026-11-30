@@ -29,21 +29,6 @@ const (
 	slate800 = 0x1E293B
 	slate900 = 0x0F172A
 	slate950 = 0x020817
-
-	// Component colors from the Primitives page.
-	red500   = 0xEF4444
-	green600 = 0x16A34A
-	green400 = 0x4ADE80
-	amber600 = 0xD97706
-	amber400 = 0xFBBF24
-
-	// Tailwind 100/950 washes used behind status text.
-	green100 = 0xDCFCE7
-	amber100 = 0xFEF3C7
-	red100   = 0xFEE2E2
-	green950 = 0x052E16
-	amber950 = 0x451A03
-	red950   = 0x450A0A
 )
 
 // Type scale from the Typography page: detail 12, body/small 14,
@@ -181,12 +166,16 @@ func appThemes() (light, dark gui.Theme) {
 		ColorAccentPressed: gui.Hex(slate950),
 		ColorAccentSubtle:  gui.Hex(slate100),
 		ColorTextOnAccent:  gui.Hex(slate50),
-		ColorSuccess:       gui.Hex(green600),
-		ColorWarning:       gui.Hex(amber600),
-		ColorError:         gui.Hex(red500),
-		ColorSuccessSubtle: gui.Hex(green100),
-		ColorWarningSubtle: gui.Hex(amber100),
-		ColorErrorSubtle:   gui.Hex(red100),
+		// Monochrome status colors: success is the strongest fill,
+		// warning and danger step down in weight. Error stays a step
+		// lighter than primary so a destructive button never reads as
+		// the same control as the primary action.
+		ColorSuccess:       gui.Hex(slate900),
+		ColorWarning:       gui.Hex(slate500),
+		ColorError:         gui.Hex(slate700),
+		ColorSuccessSubtle: gui.Hex(slate100),
+		ColorWarningSubtle: gui.Hex(slate100),
+		ColorErrorSubtle:   gui.Hex(slate200),
 	})
 	light.Name = "shadcn-light"
 
@@ -208,12 +197,14 @@ func appThemes() (light, dark gui.Theme) {
 		ColorAccentPressed: gui.Hex(slate300),
 		ColorAccentSubtle:  gui.Hex(slate800),
 		ColorTextOnAccent:  gui.Hex(slate900),
-		ColorSuccess:       gui.Hex(green400),
-		ColorWarning:       gui.Hex(amber400),
-		ColorError:         gui.Hex(red500),
-		ColorSuccessSubtle: gui.Hex(green950),
-		ColorWarningSubtle: gui.Hex(amber950),
-		ColorErrorSubtle:   gui.Hex(red950),
+		// Same monochrome ladder as the light theme: success is the
+		// brightest fill, error one step down from primary.
+		ColorSuccess:       gui.Hex(slate50),
+		ColorWarning:       gui.Hex(slate400),
+		ColorError:         gui.Hex(slate300),
+		ColorSuccessSubtle: gui.Hex(slate800),
+		ColorWarningSubtle: gui.Hex(slate800),
+		ColorErrorSubtle:   gui.Hex(slate700),
 	})
 	dark.Name = "shadcn-dark"
 
