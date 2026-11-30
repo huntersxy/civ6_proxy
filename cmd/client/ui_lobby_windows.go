@@ -604,7 +604,7 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 	joined := snap.State == stateJoined
 
 	p2pSelected := a.hostP2P
-	status := "关闭"
+	status := ""
 	statusStyle := t.TextStyleSecondary
 	canToggle := !a.closing && !a.diag.busy && snap.State != stateConnecting && snap.State != stateLeaving
 	if joined {
@@ -629,7 +629,7 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 					}
 				}
 			}
-			status = "已开启"
+			status = ""
 			if total != 0 {
 				if direct == 0 && punching == 0 {
 					status = fmt.Sprintf("直连失败 · %d 人", total)
@@ -645,7 +645,10 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 				}
 			}
 			if snap.P2PFirewallError != "" {
-				status += " · 防火墙未同步"
+				if status != "" {
+					status += " · "
+				}
+				status += "防火墙未同步"
 				statusStyle = t.TextStyleWarning
 			}
 		case snap.P2PFirewallError != "":
@@ -654,10 +657,10 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 		case !snap.Host:
 			status = "房主未开"
 		default:
-			status = "关闭"
+			status = ""
 		}
 	} else if a.hostP2P {
-		status = "开启（建房后自动启用）"
+		status = "建房后自动启用"
 		statusStyle = t.TextStyleSuccess
 	}
 
@@ -665,7 +668,7 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 
 	hostPCAPSelected := a.hostPCAP
 	canTogglePCAP := !a.closing && !a.diag.busy && snap.State != stateConnecting && snap.State != stateLeaving
-	pcapStatus := "关闭"
+	pcapStatus := ""
 	pcapStatusStyle := t.TextStyleSecondary
 	if joined {
 		switch {
@@ -686,119 +689,125 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 		case snap.PCAPPath != "":
 			pcapStatus = fmt.Sprintf("已停止 · %d 包", snap.PCAPPackets)
 		default:
-			pcapStatus = "关闭"
+			pcapStatus = ""
 		}
 	} else if a.s != nil && !snap.Capture {
 		canTogglePCAP = false
 		pcapStatus = "测试模式不可用"
 	} else if hostPCAPSelected {
-		pcapStatus = "开启（建房自动记录）"
+		pcapStatus = "建房自动记录"
 		pcapStatusStyle = t.TextStyleSuccess
 	}
 
+	p2pItems := []gui.View{
+		gui.Switch(gui.SwitchCfg{
+			ID:       "p2p-switch",
+			Label:    "P2P 直连",
+			Selected: p2pSelected,
+			Disabled: !canToggle,
+			OnClick: func(ctx gui.EventCtx) {
+				ctx.Consume()
+				app := gui.State[clientApp](ctx.Window)
+				if app.snap.State == stateJoined {
+					if app.s == nil {
+						return
+					}
+					next := !app.snap.P2P.Enabled
+					if err := app.s.SetP2PEnabled(next); err != nil {
+						app.toast(ctx.Window, gui.ToastWarning, "P2P 设置失败", err.Error())
+					}
+					app.syncSnapshot(ctx.Window)
+					return
+				}
+				next := !app.hostP2P
+				if app.s == nil {
+					app.hostP2P = next
+					app.snap.HostP2P = next
+					ctx.Window.InvalidateLayout()
+					return
+				}
+				if err := app.s.SetP2PEnabled(next); err != nil {
+					app.toast(ctx.Window, gui.ToastWarning, "P2P 设置失败", err.Error())
+				}
+				app.syncSnapshot(ctx.Window)
+			},
+		}),
+	}
+	if status != "" {
+		p2pItems = append(p2pItems, gui.Text(gui.TextCfg{
+			Text:      status,
+			TextStyle: statusStyle,
+			Mode:      gui.TextModeWrap,
+			Sizing:    gui.FillFit,
+		}))
+	}
+	p2pItems = append(p2pItems, gui.Button(gui.ButtonCfg{
+		ID:       "p2p-firewall",
+		Label:    "P2P 防火墙",
+		Variant:  gui.ButtonSecondary,
+		Disabled: !canFirewall,
+		OnClick: func(ctx gui.EventCtx) {
+			ctx.Consume()
+			app := gui.State[clientApp](ctx.Window)
+			if app.s == nil {
+				return
+			}
+			if err := app.s.RetryP2PFirewall(app.snap.P2P); err != nil {
+				app.toast(ctx.Window, gui.ToastWarning, "同步失败", err.Error())
+			}
+			app.syncSnapshot(ctx.Window)
+		},
+	}))
 	p2pGroup := gui.Column(gui.ContainerCfg{
 		Sizing:     gui.FillFit,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
 		Spacing:    gui.SpacingSmall,
-		Content: []gui.View{
-			gui.Switch(gui.SwitchCfg{
-				ID:       "p2p-switch",
-				Label:    "P2P 直连",
-				Selected: p2pSelected,
-				Disabled: !canToggle,
-				OnClick: func(ctx gui.EventCtx) {
-					ctx.Consume()
-					app := gui.State[clientApp](ctx.Window)
-					if app.snap.State == stateJoined {
-						if app.s == nil {
-							return
-						}
-						next := !app.snap.P2P.Enabled
-						if err := app.s.SetP2PEnabled(next); err != nil {
-							app.toast(ctx.Window, gui.ToastWarning, "P2P 设置失败", err.Error())
-						}
-						app.syncSnapshot(ctx.Window)
-						return
-					}
-					next := !app.hostP2P
-					if app.s == nil {
-						app.hostP2P = next
-						app.snap.HostP2P = next
-						ctx.Window.InvalidateLayout()
-						return
-					}
-					if err := app.s.SetP2PEnabled(next); err != nil {
-						app.toast(ctx.Window, gui.ToastWarning, "P2P 设置失败", err.Error())
-					}
-					app.syncSnapshot(ctx.Window)
-				},
-			}),
-			gui.Text(gui.TextCfg{
-				Text:      status,
-				TextStyle: statusStyle,
-				Mode:      gui.TextModeWrap,
-				Sizing:    gui.FillFit,
-			}),
-			gui.Button(gui.ButtonCfg{
-				ID:       "p2p-firewall",
-				Label:    "P2P 防火墙",
-				Variant:  gui.ButtonSecondary,
-				Disabled: !canFirewall,
-				OnClick: func(ctx gui.EventCtx) {
-					ctx.Consume()
-					app := gui.State[clientApp](ctx.Window)
-					if app.s == nil {
-						return
-					}
-					if err := app.s.RetryP2PFirewall(app.snap.P2P); err != nil {
-						app.toast(ctx.Window, gui.ToastWarning, "同步失败", err.Error())
-					}
-					app.syncSnapshot(ctx.Window)
-				},
-			}),
-		},
+		Content:    p2pItems,
 	})
 
+	pcapItems := []gui.View{
+		gui.Switch(gui.SwitchCfg{
+			ID:       "host-pcap-switch",
+			Label:    "房主抓包",
+			Selected: hostPCAPSelected,
+			Disabled: !canTogglePCAP,
+			OnClick: func(ctx gui.EventCtx) {
+				ctx.Consume()
+				app := gui.State[clientApp](ctx.Window)
+				next := !app.hostPCAP
+				if app.s == nil {
+					app.hostPCAP = next
+					app.snap.HostPCAP = next
+					ctx.Window.InvalidateLayout()
+					return
+				}
+				if err := app.s.SetHostPCAP(next); err != nil {
+					app.toast(ctx.Window, gui.ToastWarning, "抓包设置失败", err.Error())
+				}
+				app.syncSnapshot(ctx.Window)
+			},
+		}),
+	}
+	if pcapStatus != "" {
+		pcapItems = append(pcapItems, gui.Text(gui.TextCfg{
+			Text:      pcapStatus,
+			TextStyle: pcapStatusStyle,
+			Mode:      gui.TextModeWrap,
+			Sizing:    gui.FillFit,
+		}))
+	}
 	pcapGroup := gui.Column(gui.ContainerCfg{
 		Sizing:     gui.FillFit,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
 		Spacing:    gui.SpacingSmall,
-		Content: []gui.View{
-			gui.Switch(gui.SwitchCfg{
-				ID:       "host-pcap-switch",
-				Label:    "房主抓包",
-				Selected: hostPCAPSelected,
-				Disabled: !canTogglePCAP,
-				OnClick: func(ctx gui.EventCtx) {
-					ctx.Consume()
-					app := gui.State[clientApp](ctx.Window)
-					next := !app.hostPCAP
-					if app.s == nil {
-						app.hostPCAP = next
-						app.snap.HostPCAP = next
-						ctx.Window.InvalidateLayout()
-						return
-					}
-					if err := app.s.SetHostPCAP(next); err != nil {
-						app.toast(ctx.Window, gui.ToastWarning, "抓包设置失败", err.Error())
-					}
-					app.syncSnapshot(ctx.Window)
-				},
-			}),
-			gui.Text(gui.TextCfg{
-				Text:      pcapStatus,
-				TextStyle: pcapStatusStyle,
-				Mode:      gui.TextModeWrap,
-				Sizing:    gui.FillFit,
-			}),
-		},
+		Content:    pcapItems,
 	})
 
 	hostLogSyncSelected := a.hostLogSync
 	canToggleLogSync := !a.closing && !a.diag.busy && snap.State != stateConnecting && snap.State != stateLeaving
-	logSyncStatus := "关闭"
+	logSyncStatus := ""
 	logSyncStyle := t.TextStyleSecondary
 	if joined {
 		if !snap.Host {
@@ -831,58 +840,61 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 				logSyncStatus = fmt.Sprintf("已停止 · %d 文件 · %s",
 					snap.LogHost.TotalFiles, logsync.FormatByteSize(snap.LogHost.TotalBytes))
 			default:
-				logSyncStatus = "关闭"
+				logSyncStatus = ""
 			}
 		}
 	} else if hostLogSyncSelected {
-		logSyncStatus = "开启（建房自动收集）"
+		logSyncStatus = "建房自动收集"
 		logSyncStyle = t.TextStyleSuccess
 	}
 
+	logSyncItems := []gui.View{
+		gui.Switch(gui.SwitchCfg{
+			ID:       "host-logsync-switch",
+			Label:    "日志收集",
+			Selected: hostLogSyncSelected,
+			Disabled: !canToggleLogSync,
+			OnClick: func(ctx gui.EventCtx) {
+				ctx.Consume()
+				app := gui.State[clientApp](ctx.Window)
+				next := !app.hostLogSync
+				if app.s == nil {
+					app.hostLogSync = next
+					app.snap.HostLogSync = next
+					ctx.Window.InvalidateLayout()
+					return
+				}
+				if err := app.s.SetHostLogSync(next); err != nil {
+					app.toast(ctx.Window, gui.ToastWarning, "日志收集设置失败", err.Error())
+				}
+				app.syncSnapshot(ctx.Window)
+			},
+		}),
+	}
+	if logSyncStatus != "" {
+		logSyncItems = append(logSyncItems, gui.Text(gui.TextCfg{
+			Text:      logSyncStatus,
+			TextStyle: logSyncStyle,
+			Mode:      gui.TextModeWrap,
+			Sizing:    gui.FillFit,
+		}))
+	}
+	logSyncItems = append(logSyncItems, gui.Button(gui.ButtonCfg{
+		ID:       "host-logsync-dir",
+		Label:    "收集目录",
+		Variant:  gui.ButtonSecondary,
+		Disabled: a.closing,
+		OnClick: func(ctx gui.EventCtx) {
+			ctx.Consume()
+			gui.State[clientApp](ctx.Window).openCollectedLogsDir(ctx.Window, true)
+		},
+	}))
 	logSyncGroup := gui.Column(gui.ContainerCfg{
 		Sizing:     gui.FillFit,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
 		Spacing:    gui.SpacingSmall,
-		Content: []gui.View{
-			gui.Switch(gui.SwitchCfg{
-				ID:       "host-logsync-switch",
-				Label:    "日志收集",
-				Selected: hostLogSyncSelected,
-				Disabled: !canToggleLogSync,
-				OnClick: func(ctx gui.EventCtx) {
-					ctx.Consume()
-					app := gui.State[clientApp](ctx.Window)
-					next := !app.hostLogSync
-					if app.s == nil {
-						app.hostLogSync = next
-						app.snap.HostLogSync = next
-						ctx.Window.InvalidateLayout()
-						return
-					}
-					if err := app.s.SetHostLogSync(next); err != nil {
-						app.toast(ctx.Window, gui.ToastWarning, "日志收集设置失败", err.Error())
-					}
-					app.syncSnapshot(ctx.Window)
-				},
-			}),
-			gui.Text(gui.TextCfg{
-				Text:      logSyncStatus,
-				TextStyle: logSyncStyle,
-				Mode:      gui.TextModeWrap,
-				Sizing:    gui.FillFit,
-			}),
-			gui.Button(gui.ButtonCfg{
-				ID:       "host-logsync-dir",
-				Label:    "收集目录",
-				Variant:  gui.ButtonSecondary,
-				Disabled: a.closing,
-				OnClick: func(ctx gui.EventCtx) {
-					ctx.Consume()
-					gui.State[clientApp](ctx.Window).openCollectedLogsDir(ctx.Window, true)
-				},
-			}),
-		},
+		Content:    logSyncItems,
 	})
 
 	return gui.Row(gui.ContainerCfg{
