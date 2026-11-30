@@ -696,12 +696,11 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 		pcapStatusStyle = t.TextStyleSuccess
 	}
 
-	p2pRow := gui.Row(gui.ContainerCfg{
+	p2pGroup := gui.Column(gui.ContainerCfg{
 		Sizing:     gui.FillFit,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
-		Spacing:    gui.SpacingMedium,
-		VAlign:     gui.VAlignMiddle,
+		Spacing:    gui.SpacingSmall,
 		Content: []gui.View{
 			gui.Switch(gui.SwitchCfg{
 				ID:       "p2p-switch",
@@ -761,12 +760,11 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 		},
 	})
 
-	pcapRow := gui.Row(gui.ContainerCfg{
+	pcapGroup := gui.Column(gui.ContainerCfg{
 		Sizing:     gui.FillFit,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
-		Spacing:    gui.SpacingMedium,
-		VAlign:     gui.VAlignMiddle,
+		Spacing:    gui.SpacingSmall,
 		Content: []gui.View{
 			gui.Switch(gui.SwitchCfg{
 				ID:       "host-pcap-switch",
@@ -841,12 +839,11 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 		logSyncStyle = t.TextStyleSuccess
 	}
 
-	logSyncRow := gui.Row(gui.ContainerCfg{
+	logSyncGroup := gui.Column(gui.ContainerCfg{
 		Sizing:     gui.FillFit,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
-		Spacing:    gui.SpacingMedium,
-		VAlign:     gui.VAlignMiddle,
+		Spacing:    gui.SpacingSmall,
 		Content: []gui.View{
 			gui.Switch(gui.SwitchCfg{
 				ID:       "host-logsync-switch",
@@ -888,21 +885,20 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 		},
 	})
 
-	return gui.Column(gui.ContainerCfg{
+	return gui.Row(gui.ContainerCfg{
 		ID:          "p2p-card",
 		Sizing:      gui.FillFit,
 		Color:       t.ColorPanel,
 		ColorBorder: t.ColorBorder,
 		SizeBorder:  gui.BorderThin,
 		Radius:      gui.RadiusLarge,
-		Padding:     gui.NewPadding(10, 16, 10, 16),
-		Spacing:     gui.SpacingSmall,
+		Padding:     gui.NewPadding(12, 16, 12, 16),
+		Spacing:     gui.SpacingLarge,
+		VAlign:      gui.VAlignTop,
 		Content: []gui.View{
-			p2pRow,
-			gui.Separator(gui.SeparatorCfg{}),
-			pcapRow,
-			gui.Separator(gui.SeparatorCfg{}),
-			logSyncRow,
+			p2pGroup,
+			pcapGroup,
+			logSyncGroup,
 		},
 	})
 }
