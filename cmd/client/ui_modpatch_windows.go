@@ -112,7 +112,7 @@ func (a *clientApp) modPatchView(w *gui.Window) gui.View {
 			Spacing:    gui.SpacingSmall,
 			VAlign:     gui.VAlignMiddle,
 			Content: []gui.View{
-				gui.Text(gui.TextCfg{Text: "Mod 联机补丁", TextStyle: t.TextStyleTitleSmall}),
+				gui.Text(gui.TextCfg{Text: "Mod 联机补丁", TextStyle: t.TextStyleTitle}),
 				gui.Badge(gui.BadgeCfg{Label: summaryLabel, Variant: summaryVariant}),
 				gui.Row(gui.ContainerCfg{Sizing: gui.FillFit, Padding: gui.NoPadding, SizeBorder: gui.NoBorder}),
 				gui.Button(gui.ButtonCfg{

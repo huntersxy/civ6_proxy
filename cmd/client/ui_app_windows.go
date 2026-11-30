@@ -74,21 +74,21 @@ type clientApp struct {
 	darkTheme  gui.Theme
 
 	// Transient states
-	closing          bool
-	exportBusy       bool
-	diag             diagState
-	netTest          netTestState
+	closing           bool
+	exportBusy        bool
+	diag              diagState
+	netTest           netTestState
 	syncFixMod        syncFixModStatus
 	modPatches        []modPatchStatus
 	modPatchExpanded  map[string]bool
 	modPatchNotice    string
 	hasAutoBuilderMod bool
-	openPathFn       func(string) error     // optional test override for openFolder
-	openURLFn        func(string) error     // optional test override for openURL
-	modsRootFn       func() (string, error) // optional test override for defaultCiv6ModsRoot
-	workshopRootsFn  func() []string        // optional test override for defaultSteamLibraryRoots
-	patchBackupDirFn func() string          // optional test override for modPatchBackupRoot
-	modPatchSpecsFn  func() []modPatchSpec  // optional test override for modPatchSpecs
+	openPathFn        func(string) error     // optional test override for openFolder
+	openURLFn         func(string) error     // optional test override for openURL
+	modsRootFn        func() (string, error) // optional test override for defaultCiv6ModsRoot
+	workshopRootsFn   func() []string        // optional test override for defaultSteamLibraryRoots
+	patchBackupDirFn  func() string          // optional test override for modPatchBackupRoot
+	modPatchSpecsFn   func() []modPatchSpec  // optional test override for modPatchSpecs
 
 	refreshQueued atomic.Bool
 	stopped       atomic.Bool
@@ -99,7 +99,7 @@ func newClientApp(s *session, cfg Config) *clientApp {
 	if cfg.MaxMembers > 0 {
 		maxMembersText = strconv.Itoa(cfg.MaxMembers)
 	}
-	lightTheme, darkTheme := civ6Themes()
+	lightTheme, darkTheme := appThemes()
 	app := &clientApp{
 		s:                s,
 		page:             pageLobby,
@@ -1081,7 +1081,7 @@ func (a *clientApp) view(w *gui.Window) gui.View {
 					gui.Column(gui.ContainerCfg{
 						ID:         "page-host",
 						Sizing:     gui.FillFill,
-						Padding:    gui.NewPadding(18, 22, 16, 22),
+						Padding:    gui.NewPadding(20, 24, 16, 24),
 						SizeBorder: gui.NoBorder,
 						Spacing:    gui.SpacingMedium,
 						Content:    []gui.View{pageView},
@@ -1147,7 +1147,7 @@ func (a *clientApp) sidebarView(w *gui.Window) gui.View {
 			},
 			Radius:     gui.RadiusMedium,
 			SizeBorder: gui.NoBorder,
-			Padding:    gui.NewPadding(9, 10, 9, 8),
+			Padding:    gui.NewPadding(8, 10, 8, 8),
 			Spacing:    gui.SpacingSmall,
 			VAlign:     gui.VAlignMiddle,
 			A11YRole:   gui.AccessRoleTab,
@@ -1331,7 +1331,7 @@ func (a *clientApp) sidebarView(w *gui.Window) gui.View {
 		Width:      224,
 		Sizing:     gui.FixedFill,
 		Color:      t.ColorPanel,
-		Padding:    gui.NewPadding(18, 14, 14, 14),
+		Padding:    gui.NewPadding(16, 12, 12, 12),
 		SizeBorder: gui.NoBorder,
 		Spacing:    gui.SpacingMedium,
 		Content: []gui.View{
@@ -1612,7 +1612,7 @@ func (a *clientApp) footerBarView(w *gui.Window) gui.View {
 		ID:         "footer-bar",
 		Sizing:     gui.FillFit,
 		Color:      t.ColorPanel,
-		Padding:    gui.NewPadding(8, 18, 8, 18),
+		Padding:    gui.NewPadding(8, 16, 8, 16),
 		SizeBorder: gui.NoBorder,
 		Spacing:    gui.SpacingMedium,
 		VAlign:     gui.VAlignMiddle,

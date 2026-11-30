@@ -309,7 +309,7 @@ func (a *clientApp) netTestView(w *gui.Window) gui.View {
 				SizeBorder: gui.NoBorder,
 				Spacing:    gui.SpacingPx(2),
 				Content: []gui.View{
-					gui.Text(gui.TextCfg{Text: "网络测试", TextStyle: t.TextStyleTitle}),
+					gui.Text(gui.TextCfg{Text: "网络测试", TextStyle: t.TextStyleDisplay}),
 					gui.Text(gui.TextCfg{Text: "目标中转  " + targetAddr, TextStyle: t.TextStyleSecondary}),
 				},
 			}),

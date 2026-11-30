@@ -8,73 +8,220 @@ import (
 
 const (
 	uiFontFamily         = "Microsoft YaHei UI"
-	uiFontSize   float32 = 15
+	uiFontSize   float32 = 14
 )
 
-func civ6ThemeCfg(baseName, name string) gui.ThemeCfg {
+// shadcn/ui design tokens, taken from the community "shadcn/ui — Design
+// System" file: a Slate palette, Inter's type scale and a 6px control
+// radius. The kit ships a light theme only; the dark values below follow
+// the same semantic mapping shadcn/ui uses (background/panel/muted/
+// accent/destructive), so both themes stay one design language.
+const (
+	// Slate scale (Colors page of the design system).
+	slate50  = 0xF8FAFC
+	slate100 = 0xF1F5F9
+	slate200 = 0xE2E8F0
+	slate300 = 0xCBD5E1
+	slate400 = 0x94A3B8
+	slate500 = 0x64748B
+	slate600 = 0x475569
+	slate700 = 0x334155
+	slate800 = 0x1E293B
+	slate900 = 0x0F172A
+	slate950 = 0x020817
+
+	// Component colors from the Primitives page.
+	red500   = 0xEF4444
+	green600 = 0x16A34A
+	green400 = 0x4ADE80
+	amber600 = 0xD97706
+	amber400 = 0xFBBF24
+
+	// Tailwind 100/950 washes used behind status text.
+	green100 = 0xDCFCE7
+	amber100 = 0xFEF3C7
+	red100   = 0xFEE2E2
+	green950 = 0x052E16
+	amber950 = 0x451A03
+	red950   = 0x450A0A
+)
+
+// Type scale from the Typography page: detail 12, body/small 14,
+// paragraph/large 18, lead/h4 20. The design uses Inter; the client
+// keeps Microsoft YaHei UI for Chinese and adopts the same sizes.
+const (
+	sizeTextTiny   float32 = 11
+	sizeTextXSmall float32 = 12
+	sizeTextSmall  float32 = 13
+	sizeTextMedium float32 = 14
+	sizeTextLarge  float32 = 18
+	sizeTextXLarge float32 = 20
+)
+
+// shadcnThemeCfg seeds a go-gui theme with the design system's shape,
+// spacing, type and control-size tokens. Colors are applied separately
+// through WithColors so the light and dark themes differ only in color.
+func shadcnThemeCfg(baseName, name string, dark bool) gui.ThemeCfg {
 	base, ok := gui.ThemeGet(baseName)
 	if !ok {
 		base = gui.CurrentTheme()
 	}
 	cfg := base.Cfg
 	cfg.Name = name
+	cfg.TitlebarDark = dark
+
 	cfg.TextStyleDef.Family = uiFontFamily
 	cfg.TextStyleDef.Size = uiFontSize
-	// Clear preset ladder rungs so ThemeMaker derives every text role
-	// (Title, Body, Caption, CodeSmall) proportionally from uiFontSize.
-	cfg.SizeTextTiny = 0
-	cfg.SizeTextXSmall = 0
-	cfg.SizeTextSmall = 0
-	cfg.SizeTextMedium = 0
-	cfg.SizeTextLarge = 0
-	cfg.SizeTextXLarge = 0
+	if dark {
+		cfg.TextStyleDef.Color = gui.Hex(slate50)
+	} else {
+		cfg.TextStyleDef.Color = gui.Hex(slate900)
+	}
+
+	cfg.SizeTextTiny = sizeTextTiny
+	cfg.SizeTextXSmall = sizeTextXSmall
+	cfg.SizeTextSmall = sizeTextSmall
+	cfg.SizeTextMedium = sizeTextMedium
+	cfg.SizeTextLarge = sizeTextLarge
+	cfg.SizeTextXLarge = sizeTextXLarge
+
+	// 4px spacing grid.
+	cfg.SpacingTight = 4
+	cfg.SpacingSmall = 8
+	cfg.SpacingMedium = 12
+	cfg.SpacingLarge = 20
+
+	// Radius ladder: rounded-md for controls, rounded-lg for cards.
+	cfg.Radius = 6
+	cfg.RadiusSmall = 4
+	cfg.RadiusMedium = 6
+	cfg.RadiusLarge = 8
+
+	cfg.Padding = gui.NewPadding(10, 12, 10, 12)
+	cfg.PaddingSmall = gui.NewPadding(6, 8, 6, 8)
+	cfg.PaddingMedium = gui.NewPadding(8, 12, 8, 12)
+	cfg.PaddingLarge = gui.NewPadding(24, 24, 24, 24)
+	cfg.PaddingField = gui.NewPadding(8, 12, 8, 12)
+	cfg.PaddingButton = gui.NewPadding(9, 16, 9, 16)
+
+	cfg.SizeSwitchWidth = 36
+	cfg.SizeSwitchHeight = 20
+	cfg.SizeRadio = 16
+	cfg.SizeProgressBar = 8
+	cfg.SizeSlider = 6
+	cfg.SizeSliderThumb = 16
+	cfg.SizeScrollbar = 8
+	cfg.SizeScrollbarMin = 24
+	cfg.SizeSeparator = 1
+
+	// De-emphasized text roles cannot be set through ColorOverrides.
+	// These are the kit's slate steps paired with each role.
+	if dark {
+		cfg.ColorTextSecondary = gui.Hex(slate400)
+		cfg.ColorTextLabel = gui.Hex(slate300)
+		cfg.ColorTextDisabled = gui.Hex(slate500)
+		cfg.ColorTextPlaceholder = gui.Hex(slate500)
+	} else {
+		cfg.ColorTextSecondary = gui.Hex(slate500)
+		cfg.ColorTextLabel = gui.Hex(slate600)
+		cfg.ColorTextDisabled = gui.Hex(slate400)
+		cfg.ColorTextPlaceholder = gui.Hex(slate500)
+	}
+
+	// Elevation: the kit's popover/dialog shadows, scaled to its 4px grid.
+	cfg.ShadowPopover = &gui.BoxShadow{
+		Color:      gui.Hex(slate950).WithOpacity(0.10),
+		OffsetY:    4,
+		BlurRadius: 12,
+		Spread:     -2,
+	}
+	cfg.ShadowDialog = &gui.BoxShadow{
+		Color:      gui.Hex(slate950).WithOpacity(0.16),
+		OffsetY:    10,
+		BlurRadius: 24,
+		Spread:     -4,
+	}
+
+	ring := gui.Hex(slate900)
+	if dark {
+		ring = gui.Hex(slate300)
+	}
+	cfg.FocusRing = &gui.BoxShadow{
+		Color:      ring.WithOpacity(0.30),
+		BlurRadius: 3,
+	}
 	return cfg
 }
 
-// civ6Themes builds the light and dark WinUI-based themes accented with
-// Civilization VI warm bronze/gold tones and unified Microsoft YaHei UI font.
-func civ6Themes() (light, dark gui.Theme) {
-	lightCfg := civ6ThemeCfg("windows", "civ6-light")
+// appThemes builds the light and dark themes from the shadcn/ui design
+// system tokens.
+//
+// ColorSelect is the design system's primary rather than its tab-pill
+// background: go-gui paints the switch thumb, progress fill, slider and
+// radio with that one color. shadcn splits the two (primary for controls,
+// background for the selected tab), so the segmented control gets a
+// primary pill here — the dark theme lands on shadcn's exact look anyway
+// (primary is near-white there), and the functional controls stay right.
+func appThemes() (light, dark gui.Theme) {
+	lightCfg := shadcnThemeCfg("windows", "shadcn-light", false)
 	light = gui.ThemeMaker(lightCfg).WithColors(gui.ColorOverrides{
-		ColorBackground:  gui.Hex(0xF4F2EE),
-		ColorPanel:       gui.Hex(0xFFFFFF),
-		ColorInterior:    gui.Hex(0xFAF8F5),
-		ColorHover:       gui.Hex(0xEDE9E0),
-		ColorFocus:       gui.Hex(0xFFFFFF),
-		ColorActive:      gui.Hex(0xE3DDD1),
-		ColorBorder:      gui.Hex(0xDDD7CC),
-		ColorSeparator:   gui.Hex(0xE5E0D7),
-		ColorSelect:      gui.Hex(0x9B6B1E),
-		ColorAccent:      gui.Hex(0x9B6B1E),
-		ColorBorderFocus: gui.Hex(0x9B6B1E),
-		ColorSuccess:     gui.Hex(0x16794B),
-		ColorWarning:     gui.Hex(0xB45309),
-		ColorError:       gui.Hex(0xC42B1C),
+		ColorBackground:    gui.Hex(0xFFFFFF),
+		ColorPanel:         gui.Hex(0xFFFFFF),
+		ColorInterior:      gui.Hex(slate100),
+		ColorHover:         gui.Hex(slate100),
+		ColorFocus:         gui.Hex(0xFFFFFF),
+		ColorActive:        gui.Hex(slate200),
+		ColorBorder:        gui.Hex(slate200),
+		ColorSeparator:     gui.Hex(slate200),
+		ColorSelect:        gui.Hex(slate900),
+		ColorTextOnSelect:  gui.Hex(slate50),
+		ColorBorderFocus:   gui.Hex(slate900),
+		ColorAccent:        gui.Hex(slate900),
+		ColorAccentHover:   gui.Hex(slate800),
+		ColorAccentPressed: gui.Hex(slate950),
+		ColorAccentSubtle:  gui.Hex(slate100),
+		ColorTextOnAccent:  gui.Hex(slate50),
+		ColorSuccess:       gui.Hex(green600),
+		ColorWarning:       gui.Hex(amber600),
+		ColorError:         gui.Hex(red500),
+		ColorSuccessSubtle: gui.Hex(green100),
+		ColorWarningSubtle: gui.Hex(amber100),
+		ColorErrorSubtle:   gui.Hex(red100),
 	})
-	light.Name = "civ6-light"
+	light.Name = "shadcn-light"
 
-	darkCfg := civ6ThemeCfg("windows-dark", "civ6-dark")
+	darkCfg := shadcnThemeCfg("windows-dark", "shadcn-dark", true)
 	dark = gui.ThemeMaker(darkCfg).WithColors(gui.ColorOverrides{
-		ColorBackground:  gui.Hex(0x1A1C20),
-		ColorPanel:       gui.Hex(0x23262C),
-		ColorInterior:    gui.Hex(0x2C3038),
-		ColorHover:       gui.Hex(0x30343E),
-		ColorFocus:       gui.Hex(0x2C3038),
-		ColorActive:      gui.Hex(0x3A3F4B),
-		ColorBorder:      gui.Hex(0x3A3F4B),
-		ColorSeparator:   gui.Hex(0x30343E),
-		ColorSelect:      gui.Hex(0xD4A548),
-		ColorAccent:      gui.Hex(0xD4A548),
-		ColorBorderFocus: gui.Hex(0xD4A548),
-		ColorSuccess:     gui.Hex(0x4ADE80),
-		ColorWarning:     gui.Hex(0xFBBF24),
-		ColorError:       gui.Hex(0xF87171),
+		ColorBackground:    gui.Hex(slate950),
+		ColorPanel:         gui.Hex(slate950),
+		ColorInterior:      gui.Hex(slate900),
+		ColorHover:         gui.Hex(slate800),
+		ColorFocus:         gui.Hex(slate900),
+		ColorActive:        gui.Hex(slate700),
+		ColorBorder:        gui.Hex(slate800),
+		ColorSeparator:     gui.Hex(slate800),
+		ColorSelect:        gui.Hex(slate50),
+		ColorTextOnSelect:  gui.Hex(slate900),
+		ColorBorderFocus:   gui.Hex(slate300),
+		ColorAccent:        gui.Hex(slate50),
+		ColorAccentHover:   gui.Hex(slate200),
+		ColorAccentPressed: gui.Hex(slate300),
+		ColorAccentSubtle:  gui.Hex(slate800),
+		ColorTextOnAccent:  gui.Hex(slate900),
+		ColorSuccess:       gui.Hex(green400),
+		ColorWarning:       gui.Hex(amber400),
+		ColorError:         gui.Hex(red500),
+		ColorSuccessSubtle: gui.Hex(green950),
+		ColorWarningSubtle: gui.Hex(amber950),
+		ColorErrorSubtle:   gui.Hex(red950),
 	})
-	dark.Name = "civ6-dark"
+	dark.Name = "shadcn-dark"
 
 	return light, dark
 }
 
+// cardView is the design system's Card: a panel surface with a hairline
+// border and rounded-lg corners.
 func cardView(id string, sizing gui.Sizing, content ...gui.View) gui.View {
 	t := gui.CurrentTheme()
 	return gui.Column(gui.ContainerCfg{
@@ -84,24 +231,25 @@ func cardView(id string, sizing gui.Sizing, content ...gui.View) gui.View {
 		ColorBorder: t.ColorBorder,
 		SizeBorder:  gui.BorderThin,
 		Radius:      gui.RadiusLarge,
-		Padding:     gui.NewPadding(14, 16, 14, 16),
+		Padding:     gui.NewPadding(16, 16, 16, 16),
 		Spacing:     gui.SpacingMedium,
 		Content:     content,
 	})
 }
 
+// subtlePanelView is the design system's muted surface: no border, the
+// muted fill, used for secondary information and grouped controls.
 func subtlePanelView(id string, sizing gui.Sizing, content ...gui.View) gui.View {
 	t := gui.CurrentTheme()
 	return gui.Column(gui.ContainerCfg{
-		ID:          id,
-		Sizing:      sizing,
-		Color:       t.ColorBackground,
-		ColorBorder: t.ColorBorder,
-		SizeBorder:  gui.BorderThin,
-		Radius:      gui.RadiusMedium,
-		Padding:     gui.NewPadding(10, 12, 10, 12),
-		Spacing:     gui.SpacingSmall,
-		Content:     content,
+		ID:         id,
+		Sizing:     sizing,
+		Color:      t.ColorInterior,
+		SizeBorder: gui.NoBorder,
+		Radius:     gui.RadiusLarge,
+		Padding:    gui.NewPadding(12, 12, 12, 12),
+		Spacing:    gui.SpacingSmall,
+		Content:    content,
 	})
 }
 
@@ -111,13 +259,12 @@ func kpiTileView(label, value string, valueStyle gui.TextStyle) gui.View {
 		valueStyle = t.TextStyleTitleSmall
 	}
 	return gui.Column(gui.ContainerCfg{
-		Sizing:      gui.FillFit,
-		Color:       t.ColorBackground,
-		ColorBorder: t.ColorBorder,
-		SizeBorder:  gui.BorderThin,
-		Radius:      gui.RadiusMedium,
-		Padding:     gui.NewPadding(10, 12, 10, 12),
-		Spacing:     gui.SpacingPx(4),
+		Sizing:     gui.FillFit,
+		Color:      t.ColorInterior,
+		SizeBorder: gui.NoBorder,
+		Radius:     gui.RadiusLarge,
+		Padding:    gui.NewPadding(12, 12, 12, 12),
+		Spacing:    gui.SpacingPx(4),
 		Content: []gui.View{
 			gui.Text(gui.TextCfg{
 				Text:      label,
@@ -136,8 +283,9 @@ type tableColSpec struct {
 	width float32 // 0 = FillFit
 }
 
-// flexTableView renders a full-width responsive data table with a subtle
-// header bar and hairline horizontal dividers.
+// flexTableView renders a full-width responsive data table with a muted
+// header bar, hairline dividers and hoverable rows, matching the design
+// system's table treatment.
 func flexTableView(id string, sizing gui.Sizing, scrollable bool, cols []tableColSpec, rows [][]gui.View) gui.View {
 	t := gui.CurrentTheme()
 
@@ -167,7 +315,7 @@ func flexTableView(id string, sizing gui.Sizing, scrollable bool, cols []tableCo
 
 	headerRow := gui.Row(gui.ContainerCfg{
 		Sizing:     gui.FillFit,
-		Color:      t.ColorBackground,
+		Color:      t.ColorInterior,
 		Radius:     gui.RadiusMedium,
 		Padding:    gui.NewPadding(8, 12, 8, 12),
 		SizeBorder: gui.NoBorder,
@@ -193,7 +341,7 @@ func flexTableView(id string, sizing gui.Sizing, scrollable bool, cols []tableCo
 		}
 		bodyRows = append(bodyRows, gui.Row(gui.ContainerCfg{
 			Sizing:     gui.FillFit,
-			Padding:    gui.NewPadding(9, 12, 9, 12),
+			Padding:    gui.NewPadding(8, 12, 8, 12),
 			SizeBorder: gui.NoBorder,
 			Spacing:    gui.SpacingMedium,
 			VAlign:     gui.VAlignMiddle,

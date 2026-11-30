@@ -48,7 +48,7 @@ func newTestClientWindow(t *testing.T, dark bool) (*gui.Window, *clientApp) {
 		{Time: "22:00:04", Level: "ERROR", Message: "示例错误消息"},
 	}
 
-	lightTheme, darkTheme := civ6Themes()
+	lightTheme, darkTheme := appThemes()
 	w := gui.NewTestWindow(t, gui.WindowCfg{
 		Title:  uiTitle,
 		Width:  1020,
@@ -70,7 +70,7 @@ func newTestClientWindow(t *testing.T, dark bool) (*gui.Window, *clientApp) {
 }
 
 func TestClientThemesUseReadableFontScale(t *testing.T) {
-	light, dark := civ6Themes()
+	light, dark := appThemes()
 	for _, theme := range []gui.Theme{light, dark} {
 		if theme.TextStyleDef.Size != uiFontSize || theme.TextStyleBody.Size != uiFontSize {
 			t.Fatalf("%s body font size = %.1f/%.1f, want %.1f", theme.Name, theme.TextStyleDef.Size, theme.TextStyleBody.Size, uiFontSize)
@@ -125,8 +125,8 @@ func TestThemeModeSegmentSwitchesAndPersists(t *testing.T) {
 	if app.themeMode != themeModeDark {
 		t.Fatalf("expected themeMode %q, got %q", themeModeDark, app.themeMode)
 	}
-	if got := w.Theme().Name; got != "civ6-dark" {
-		t.Fatalf("expected civ6-dark theme, got %q", got)
+	if got := w.Theme().Name; got != "shadcn-dark" {
+		t.Fatalf("expected shadcn-dark theme, got %q", got)
 	}
 	if loadConfig().ThemeMode != themeModeDark {
 		t.Fatal("expected theme_mode=dark to persist")
@@ -135,7 +135,7 @@ func TestThemeModeSegmentSwitchesAndPersists(t *testing.T) {
 	if err := w.TestClick(themeModeSegmentID(t, w, 0)); err != nil {
 		t.Fatalf("click light theme: %v", err)
 	}
-	if app.themeMode != themeModeLight || w.Theme().Name != "civ6-light" {
+	if app.themeMode != themeModeLight || w.Theme().Name != "shadcn-light" {
 		t.Fatalf("light theme not applied: mode=%q theme=%q", app.themeMode, w.Theme().Name)
 	}
 

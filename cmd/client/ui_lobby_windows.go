@@ -470,7 +470,7 @@ func (a *clientApp) lobbyConnectionCard(w *gui.Window) gui.View {
 						Text:        maxMembersDisplay,
 						Placeholder: "无限",
 						MaxLength:   8,
-						Disabled: !canConnect,
+						Disabled:    !canConnect,
 						// Width opts out of the ~160 theme min-width floor.
 						Width:  104,
 						Sizing: gui.FillFit,

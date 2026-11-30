@@ -43,7 +43,7 @@ func (a *clientApp) diagnosticsCard(w *gui.Window) gui.View {
 	canDiag := !d.busy && !a.closing && (a.canConnect() || a.snap.State == stateJoined)
 
 	actions := []gui.View{
-		gui.Text(gui.TextCfg{Text: "驱动与网络诊断", TextStyle: t.TextStyleTitleSmall}),
+		gui.Text(gui.TextCfg{Text: "驱动与网络诊断", TextStyle: t.TextStyleTitle}),
 		gui.Badge(gui.BadgeCfg{Label: statusLabel, Variant: statusVariant}),
 		gui.Row(gui.ContainerCfg{Sizing: gui.FillFit, Padding: gui.NoPadding, SizeBorder: gui.NoBorder}),
 	}
