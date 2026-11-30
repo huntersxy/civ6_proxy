@@ -741,6 +741,11 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 			Sizing:    gui.FillFit,
 		}))
 	}
+	p2pItems = append(p2pItems, gui.Column(gui.ContainerCfg{
+		Sizing:     gui.FillFill,
+		Padding:    gui.NoPadding,
+		SizeBorder: gui.NoBorder,
+	}))
 	p2pItems = append(p2pItems, gui.Button(gui.ButtonCfg{
 		ID:       "p2p-firewall",
 		Label:    "P2P 防火墙",
@@ -759,7 +764,7 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 		},
 	}))
 	p2pGroup := gui.Column(gui.ContainerCfg{
-		Sizing:     gui.FillFit,
+		Sizing:     gui.FillFill,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
 		Spacing:    gui.SpacingSmall,
@@ -798,7 +803,7 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 		}))
 	}
 	pcapGroup := gui.Column(gui.ContainerCfg{
-		Sizing:     gui.FillFit,
+		Sizing:     gui.FillFill,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
 		Spacing:    gui.SpacingSmall,
@@ -879,6 +884,11 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 			Sizing:    gui.FillFit,
 		}))
 	}
+	logSyncItems = append(logSyncItems, gui.Column(gui.ContainerCfg{
+		Sizing:     gui.FillFill,
+		Padding:    gui.NoPadding,
+		SizeBorder: gui.NoBorder,
+	}))
 	logSyncItems = append(logSyncItems, gui.Button(gui.ButtonCfg{
 		ID:       "host-logsync-dir",
 		Label:    "收集目录",
@@ -890,7 +900,7 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 		},
 	}))
 	logSyncGroup := gui.Column(gui.ContainerCfg{
-		Sizing:     gui.FillFit,
+		Sizing:     gui.FillFill,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
 		Spacing:    gui.SpacingSmall,
