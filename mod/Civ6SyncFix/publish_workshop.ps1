@@ -3,7 +3,8 @@
     [string]$PublishedFileId = "",
     [string]$ChangeNote = "",
     [ValidateSet("0", "1", "2")]
-    [string]$Visibility = ""
+    [string]$Visibility = "",
+    [string]$SteamPassword = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,7 +44,16 @@ if (-not (Test-Path $steamCmdExe)) {
         $ProgressPreference = "SilentlyContinue"
         Invoke-WebRequest -Uri $url -OutFile $zipFile
     }
-    Expand-Archive -Path $zipFile -DestinationPath $steamCmdDir -Force
+    # Expand-Archive -Force uses a .NET Core-only overload on PowerShell 5.1
+    # and fails with "找不到 ExtractToDirectory 的重载". Extract via ZipFile
+    # instead, after clearing anything a failed run may have left behind.
+    if (Test-Path $steamCmdDir) {
+        Get-ChildItem -LiteralPath $steamCmdDir -Force |
+            Where-Object { $_.Name -ne "steamcmd.zip" } |
+            Remove-Item -Recurse -Force
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipFile, $steamCmdDir)
     Remove-Item $zipFile -Force
 }
 
@@ -64,11 +74,44 @@ if ($ChangeNote -ne "") {
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($vdfPath, $vdfText, $utf8NoBom)
 
-if ([string]::IsNullOrWhiteSpace($SteamUser)) {
-    $SteamUser = Read-Host "请输入你的 Steam 登录账号名（不是昵称）"
+# Persist the login locally so later publishes need no prompts. The Steam
+# Guard sentry lives in the gitignored tools/steamcmd dir; the password is
+# encrypted with Windows DPAPI (current user + machine only) under the user
+# profile, never in the repo.
+$credDir = Join-Path $env:USERPROFILE ".civ6relay"
+$userFile = Join-Path $credDir "steam.user"
+$pwFile = Join-Path $credDir "steam.pw"
+
+function ConvertTo-PlainText([System.Security.SecureString]$secure) {
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+
+if ([string]::IsNullOrWhiteSpace($SteamUser) -and (Test-Path $userFile)) {
+    $SteamUser = (Get-Content -LiteralPath $userFile -Raw).Trim()
 }
 if ([string]::IsNullOrWhiteSpace($SteamUser)) {
-    throw "Steam 登录账号名不能为空。"
+    $SteamUser = Read-Host "请输入你的 Steam 登录账号名（不是昵称）"
+    if ([string]::IsNullOrWhiteSpace($SteamUser)) {
+        throw "Steam 登录账号名不能为空。"
+    }
+    New-Item -ItemType Directory -Force -Path $credDir | Out-Null
+    Set-Content -LiteralPath $userFile -Value $SteamUser -Encoding ASCII
+}
+
+if ([string]::IsNullOrWhiteSpace($SteamPassword) -and (Test-Path $pwFile)) {
+    try {
+        $SteamPassword = ConvertTo-PlainText (Get-Content -LiteralPath $pwFile | ConvertTo-SecureString)
+    } catch {
+        Write-Host "本地保存的 Steam 密码无法解密（换了 Windows 用户或机器），请重新输入。"
+    }
+}
+if ([string]::IsNullOrWhiteSpace($SteamPassword)) {
+    $secure = Read-Host "请输入 Steam 密码（将用 Windows DPAPI 加密保存在本机）" -AsSecureString
+    $SteamPassword = ConvertTo-PlainText $secure
+    New-Item -ItemType Directory -Force -Path $credDir | Out-Null
+    $secure | ConvertFrom-SecureString | Set-Content -LiteralPath $pwFile -Encoding ASCII
 }
 
 Write-Host "[3/4] Content folder : $contentDir"
@@ -77,7 +120,11 @@ Write-Host "      Preview image  : $previewPath (首次发布后请在工坊网�
 Write-Host "[4/4] Launching SteamCMD (请按提示输入密码并通过手机 Steam Guard 确认)..."
 Write-Host ""
 
-& $steamCmdExe +login $SteamUser +workshop_build_item $vdfPath +quit
+if ([string]::IsNullOrWhiteSpace($SteamPassword)) {
+    & $steamCmdExe +login $SteamUser +workshop_build_item $vdfPath +quit
+} else {
+    & $steamCmdExe +login $SteamUser $SteamPassword +workshop_build_item $vdfPath +quit
+}
 $exitCode = $LASTEXITCODE
 if ($exitCode -ne 0) {
     Write-Host "`nSteamCMD 退出码: $exitCode（若首次下载自动更新后退出，重新运行一次本脚本即可）"
