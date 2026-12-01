@@ -1522,6 +1522,7 @@ func (a *clientApp) sidebarSyncFixCard(w *gui.Window) gui.View {
 func (a *clientApp) footerBarView(w *gui.Window) gui.View {
 	t := gui.CurrentTheme()
 	snap := a.snap
+	canFirewall := snap.State == stateJoined && snap.P2P.Enabled && len(snap.P2P.Endpoints) > 0 && !a.closing
 
 	rtt, traffic, drops := "—", "—", "—"
 	if snap.Tunnel.HasRTT {
@@ -1597,6 +1598,37 @@ func (a *clientApp) footerBarView(w *gui.Window) gui.View {
 			TextStyle: t.TextStyleCaption,
 		}))
 	}
+	items = append(items,
+		gui.Button(gui.ButtonCfg{
+			ID:       "p2p-firewall",
+			Label:    "P2P 防火墙",
+			Variant:  gui.ButtonGhost,
+			Padding:  gui.NewPadding(3, 8, 3, 8),
+			Disabled: !canFirewall,
+			OnClick: func(ctx gui.EventCtx) {
+				ctx.Consume()
+				app := gui.State[clientApp](ctx.Window)
+				if app.s == nil {
+					return
+				}
+				if err := app.s.RetryP2PFirewall(app.snap.P2P); err != nil {
+					app.toast(ctx.Window, gui.ToastWarning, "同步失败", err.Error())
+				}
+				app.syncSnapshot(ctx.Window)
+			},
+		}),
+		gui.Button(gui.ButtonCfg{
+			ID:       "host-logsync-dir",
+			Label:    "收集目录",
+			Variant:  gui.ButtonGhost,
+			Padding:  gui.NewPadding(3, 8, 3, 8),
+			Disabled: a.closing,
+			OnClick: func(ctx gui.EventCtx) {
+				ctx.Consume()
+				gui.State[clientApp](ctx.Window).openCollectedLogsDir(ctx.Window, true)
+			},
+		}),
+	)
 	items = append(items, gui.Button(gui.ButtonCfg{
 		ID:      "footer-capture-dir",
 		Label:   "抓包目录",

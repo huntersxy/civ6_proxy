@@ -664,8 +664,6 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 		statusStyle = t.TextStyleSuccess
 	}
 
-	canFirewall := joined && snap.P2P.Enabled && len(snap.P2P.Endpoints) > 0 && !a.closing
-
 	hostPCAPSelected := a.hostPCAP
 	canTogglePCAP := !a.closing && !a.diag.busy && snap.State != stateConnecting && snap.State != stateLeaving
 	pcapStatus := ""
@@ -741,30 +739,8 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 			Sizing:    gui.FillFit,
 		}))
 	}
-	p2pItems = append(p2pItems, gui.Column(gui.ContainerCfg{
-		Sizing:     gui.FillFill,
-		Padding:    gui.NoPadding,
-		SizeBorder: gui.NoBorder,
-	}))
-	p2pItems = append(p2pItems, gui.Button(gui.ButtonCfg{
-		ID:       "p2p-firewall",
-		Label:    "P2P 防火墙",
-		Variant:  gui.ButtonSecondary,
-		Disabled: !canFirewall,
-		OnClick: func(ctx gui.EventCtx) {
-			ctx.Consume()
-			app := gui.State[clientApp](ctx.Window)
-			if app.s == nil {
-				return
-			}
-			if err := app.s.RetryP2PFirewall(app.snap.P2P); err != nil {
-				app.toast(ctx.Window, gui.ToastWarning, "同步失败", err.Error())
-			}
-			app.syncSnapshot(ctx.Window)
-		},
-	}))
 	p2pGroup := gui.Column(gui.ContainerCfg{
-		Sizing:     gui.FillFill,
+		Sizing:     gui.FillFit,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
 		Spacing:    gui.SpacingSmall,
@@ -803,7 +779,7 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 		}))
 	}
 	pcapGroup := gui.Column(gui.ContainerCfg{
-		Sizing:     gui.FillFill,
+		Sizing:     gui.FillFit,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
 		Spacing:    gui.SpacingSmall,
@@ -884,23 +860,8 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 			Sizing:    gui.FillFit,
 		}))
 	}
-	logSyncItems = append(logSyncItems, gui.Column(gui.ContainerCfg{
-		Sizing:     gui.FillFill,
-		Padding:    gui.NoPadding,
-		SizeBorder: gui.NoBorder,
-	}))
-	logSyncItems = append(logSyncItems, gui.Button(gui.ButtonCfg{
-		ID:       "host-logsync-dir",
-		Label:    "收集目录",
-		Variant:  gui.ButtonSecondary,
-		Disabled: a.closing,
-		OnClick: func(ctx gui.EventCtx) {
-			ctx.Consume()
-			gui.State[clientApp](ctx.Window).openCollectedLogsDir(ctx.Window, true)
-		},
-	}))
 	logSyncGroup := gui.Column(gui.ContainerCfg{
-		Sizing:     gui.FillFill,
+		Sizing:     gui.FillFit,
 		Padding:    gui.NoPadding,
 		SizeBorder: gui.NoBorder,
 		Spacing:    gui.SpacingSmall,
