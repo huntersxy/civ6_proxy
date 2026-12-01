@@ -273,6 +273,12 @@ func (a *clientApp) modPatchCardView(w *gui.Window, st modPatchStatus) gui.View 
 		}))
 	}
 
+	headerBadges := []gui.View{
+		gui.Badge(gui.BadgeCfg{Label: stateLabel, Variant: stateVariant}),
+	}
+	if st.HasBackup {
+		headerBadges = append(headerBadges, gui.Badge(gui.BadgeCfg{Label: "已备份", Variant: gui.BadgeDefault}))
+	}
 	items := []gui.View{
 		gui.Row(gui.ContainerCfg{
 			Sizing:     gui.FillFit,
@@ -280,21 +286,27 @@ func (a *clientApp) modPatchCardView(w *gui.Window, st modPatchStatus) gui.View 
 			SizeBorder: gui.NoBorder,
 			Spacing:    gui.SpacingSmall,
 			VAlign:     gui.VAlignMiddle,
-			Content: []gui.View{
+			Content: append([]gui.View{
 				gui.Text(gui.TextCfg{
 					Text:      st.Spec.Name,
 					TextStyle: t.TextStyleTitleSmall,
 					Sizing:    gui.FillFit,
 				}),
-				gui.Badge(gui.BadgeCfg{Label: stateLabel, Variant: stateVariant}),
-			},
+			}, headerBadges...),
 		}),
-		gui.Text(gui.TextCfg{
+	}
+	if st.State != modPatchApplied {
+		items = append(items, gui.Text(gui.TextCfg{
 			Text:      modPatchSummaryLine(st),
 			TextStyle: t.TextStyleCaption,
 			Mode:      gui.TextModeWrap,
-		}),
+		}))
 	}
+	items = append(items, gui.Text(gui.TextCfg{
+		Text:      "修复内容: " + st.Spec.Description,
+		TextStyle: t.TextStyleCaption,
+		Mode:      gui.TextModeWrap,
+	}))
 	if expanded {
 		items = append(items, a.modPatchDetailsPanel(w, st))
 	}
@@ -347,11 +359,6 @@ func (a *clientApp) modPatchDetailsPanel(w *gui.Window, st modPatchStatus) gui.V
 					})
 				}(),
 			},
-		}),
-		gui.Text(gui.TextCfg{
-			Text:      "修复内容: " + st.Spec.Description,
-			TextStyle: t.TextStyleCaption,
-			Mode:      gui.TextModeWrap,
 		}),
 		gui.Text(gui.TextCfg{
 			Text:      dirText,
