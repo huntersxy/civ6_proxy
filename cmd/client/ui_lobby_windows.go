@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"civ6relay/internal/logsync"
 	"civ6relay/internal/tunnel"
 
 	"github.com/go-gui-org/go-gui/gui"
@@ -604,97 +603,20 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 	joined := snap.State == stateJoined
 
 	p2pSelected := a.hostP2P
-	status := ""
-	statusStyle := t.TextStyleSecondary
 	canToggle := !a.closing && !a.diag.busy && snap.State != stateConnecting && snap.State != stateLeaving
 	if joined {
 		p2pSelected = snap.P2P.Enabled
 		canToggle = snap.Host && snap.P2P.Supported && !a.closing
-		switch {
-		case snap.P2P.Checking:
-			status = "检测中…"
-		case !snap.P2P.Supported:
-			status = "中转不支持"
-		case snap.P2P.Pending:
-			status = "等待确认…"
-		case snap.P2P.Enabled:
-			direct, punching, total := 0, 0, 0
-			for _, peer := range snap.Members {
-				if peer.ID != snap.MemberID && peer.Online {
-					total++
-					if peer.Path == tunnel.Direct {
-						direct++
-					} else if peer.Path == tunnel.Punching {
-						punching++
-					}
-				}
-			}
-			status = ""
-			if total != 0 {
-				if direct == 0 && punching == 0 {
-					status = fmt.Sprintf("直连失败 · %d 人", total)
-					statusStyle = t.TextStyleWarning
-				} else {
-					status = fmt.Sprintf("直连 %d/%d", direct, total)
-					statusStyle = t.TextStyleSuccess
-				}
-				if punching > 0 {
-					status += fmt.Sprintf(" · 打洞 %d", punching)
-				} else if direct < total && direct != 0 {
-					status += " · 其余中转"
-				}
-			}
-			if snap.P2PFirewallError != "" {
-				if status != "" {
-					status += " · "
-				}
-				status += "防火墙未同步"
-				statusStyle = t.TextStyleWarning
-			}
-		case snap.P2PFirewallError != "":
-			status = "防火墙未同步"
-			statusStyle = t.TextStyleWarning
-		case !snap.Host:
-			status = "房主未开"
-		default:
-			status = ""
-		}
-	} else if a.hostP2P {
-		status = "建房后自动启用"
-		statusStyle = t.TextStyleSuccess
 	}
 
 	hostPCAPSelected := a.hostPCAP
 	canTogglePCAP := !a.closing && !a.diag.busy && snap.State != stateConnecting && snap.State != stateLeaving
-	pcapStatus := ""
-	pcapStatusStyle := t.TextStyleSecondary
 	if joined {
-		switch {
-		case !snap.Host:
+		if !snap.Host || !snap.Capture {
 			canTogglePCAP = false
-			pcapStatus = "仅房主可用"
-		case !snap.Capture:
-			canTogglePCAP = false
-			pcapStatus = "测试模式不可用"
-		case snap.PCAPError != "":
-			pcapStatus = "PCAP 异常"
-			pcapStatusStyle = t.TextStyleError
-		case hostPCAPSelected && snap.PCAPActive:
-			pcapStatus = fmt.Sprintf("记录中 · %d 包", snap.PCAPPackets)
-			pcapStatusStyle = t.TextStyleSuccess
-		case hostPCAPSelected:
-			pcapStatus = "准备中…"
-		case snap.PCAPPath != "":
-			pcapStatus = fmt.Sprintf("已停止 · %d 包", snap.PCAPPackets)
-		default:
-			pcapStatus = ""
 		}
 	} else if a.s != nil && !snap.Capture {
 		canTogglePCAP = false
-		pcapStatus = "测试模式不可用"
-	} else if hostPCAPSelected {
-		pcapStatus = "建房自动记录"
-		pcapStatusStyle = t.TextStyleSuccess
 	}
 
 	p2pItems := []gui.View{
@@ -731,14 +653,6 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 			},
 		}),
 	}
-	if status != "" {
-		p2pItems = append(p2pItems, gui.Text(gui.TextCfg{
-			Text:      status,
-			TextStyle: statusStyle,
-			Mode:      gui.TextModeWrap,
-			Sizing:    gui.FillFit,
-		}))
-	}
 	p2pGroup := gui.Column(gui.ContainerCfg{
 		Sizing:     gui.FillFit,
 		Padding:    gui.NoPadding,
@@ -770,14 +684,6 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 			},
 		}),
 	}
-	if pcapStatus != "" {
-		pcapItems = append(pcapItems, gui.Text(gui.TextCfg{
-			Text:      pcapStatus,
-			TextStyle: pcapStatusStyle,
-			Mode:      gui.TextModeWrap,
-			Sizing:    gui.FillFit,
-		}))
-	}
 	pcapGroup := gui.Column(gui.ContainerCfg{
 		Sizing:     gui.FillFit,
 		Padding:    gui.NoPadding,
@@ -788,45 +694,9 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 
 	hostLogSyncSelected := a.hostLogSync
 	canToggleLogSync := !a.closing && !a.diag.busy && snap.State != stateConnecting && snap.State != stateLeaving
-	logSyncStatus := ""
-	logSyncStyle := t.TextStyleSecondary
-	if joined {
-		if !snap.Host {
-			canToggleLogSync = false
-			hostLogSyncSelected = snap.LogGuest.Active
-			if snap.LogGuest.Active {
-				logSyncStatus = fmt.Sprintf("向房主实时上传 · %d 文件 · %s",
-					snap.LogGuest.FilesSynced, logsync.FormatByteSize(snap.LogGuest.BytesSent))
-				logSyncStyle = t.TextStyleSuccess
-			} else {
-				logSyncStatus = "房主未开"
-			}
-		} else {
-			switch {
-			case snap.LogSyncError != "":
-				logSyncStatus = "收集异常"
-				logSyncStyle = t.TextStyleError
-			case hostLogSyncSelected && snap.LogHost.Enabled:
-				if snap.LogHost.OnlineGuests > 0 {
-					logSyncStatus = fmt.Sprintf("收集中 · 房主 + %d/%d 队友 · %s",
-						snap.LogHost.ActivePeers, snap.LogHost.OnlineGuests, logsync.FormatByteSize(snap.LogHost.TotalBytes))
-				} else {
-					logSyncStatus = fmt.Sprintf("收集中 · 房主本机 · %d 文件 · %s",
-						snap.LogHost.HostFiles, logsync.FormatByteSize(snap.LogHost.HostBytes))
-				}
-				logSyncStyle = t.TextStyleSuccess
-			case hostLogSyncSelected:
-				logSyncStatus = "准备中…"
-			case snap.LogSyncDir != "":
-				logSyncStatus = fmt.Sprintf("已停止 · %d 文件 · %s",
-					snap.LogHost.TotalFiles, logsync.FormatByteSize(snap.LogHost.TotalBytes))
-			default:
-				logSyncStatus = ""
-			}
-		}
-	} else if hostLogSyncSelected {
-		logSyncStatus = "建房自动收集"
-		logSyncStyle = t.TextStyleSuccess
+	if joined && !snap.Host {
+		canToggleLogSync = false
+		hostLogSyncSelected = snap.LogGuest.Active
 	}
 
 	logSyncItems := []gui.View{
@@ -851,14 +721,6 @@ func (a *clientApp) lobbyP2PCard(w *gui.Window) gui.View {
 				app.syncSnapshot(ctx.Window)
 			},
 		}),
-	}
-	if logSyncStatus != "" {
-		logSyncItems = append(logSyncItems, gui.Text(gui.TextCfg{
-			Text:      logSyncStatus,
-			TextStyle: logSyncStyle,
-			Mode:      gui.TextModeWrap,
-			Sizing:    gui.FillFit,
-		}))
 	}
 	logSyncGroup := gui.Column(gui.ContainerCfg{
 		Sizing:     gui.FillFit,
